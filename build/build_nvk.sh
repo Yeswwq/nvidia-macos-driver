@@ -105,7 +105,10 @@ find "$S" -name '*.orig' -o -name '*.rej' | grep . && { echo "STOP: patch left .
 # tree: tools from another Mesa revision give no build error and deserialize as garbage at run time.
 H=$OUT/host
 if [ ! -x "$H/bin/mesa_clc" ] || [ ! -x "$H/bin/vtn_bindgen2" ]; then
-  meson setup "$OUT/clc-native" "$S" -Dbuildtype=release -Dprefix="$H" -Dllvm=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true \
+  # The native tools mix Objective-C and LLVM libraries. Pin every host language to Xcode's compiler so each compiler
+  # probe gets the Apple SDK search paths; the LLVM 22 tool chosen via NVK_PATH supplies the LLVM library.
+  env CC=/usr/bin/clang CXX=/usr/bin/clang++ OBJC=/usr/bin/clang OBJCXX=/usr/bin/clang++ PKG_CONFIG_PATH="$NVK_PKG_CONFIG_PATH" \
+    meson setup "$OUT/clc-native" "$S" -Dbuildtype=release -Dprefix="$H" -Dllvm=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true \
     -Dvulkan-drivers= -Dgallium-drivers= -Dplatforms= -Degl=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=disabled -Dglx=disabled \
     -Dopengl=false > "$OUT/clc-native.setup.log" 2>&1
   ninja -C "$OUT/clc-native" -j"$JOBS" src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 > "$OUT/clc-native.log" 2>&1
@@ -114,12 +117,14 @@ fi
 export PATH="$H/bin:$PATH"
 
 SYS=${NVK_SYSROOT:-}
+APP_SDK=${NVK_MACOS_SDK:-$(xcrun --show-sdk-path)}
+NVK_PKG_CONFIG_PATH=/opt/local/libexec/llvm-22/lib/pkgconfig
 X=$OUT/x86_64-nvk.ini
 cat > "$X" <<EOT
 [binaries]
-c = ['clang', '-arch', 'x86_64', '-mmacosx-version-min=$FLOOR']
-cpp = ['clang++', '-arch', 'x86_64', '-mmacosx-version-min=$FLOOR']
-objc = ['clang', '-arch', 'x86_64', '-mmacosx-version-min=$FLOOR']
+c = ['clang', '-arch', 'x86_64', '-mmacosx-version-min=$FLOOR', '-isysroot', '$APP_SDK']
+cpp = ['clang++', '-arch', 'x86_64', '-mmacosx-version-min=$FLOOR', '-isysroot', '$APP_SDK']
+objc = ['clang', '-arch', 'x86_64', '-mmacosx-version-min=$FLOOR', '-isysroot', '$APP_SDK']
 rust = ['rustc', '--target', 'x86_64-apple-darwin']
 ar = 'ar'
 strip = 'strip'
@@ -131,7 +136,7 @@ cpu = 'x86_64'
 endian = 'little'
 [properties]
 pkg_config_libdir = '$SYS/lib/pkgconfig'
-bindgen_clang_arguments = ['--target=x86_64-apple-darwin', '-mmacosx-version-min=$FLOOR']
+bindgen_clang_arguments = ['--target=x86_64-apple-darwin', '-mmacosx-version-min=$FLOOR', '-isysroot', '$APP_SDK']
 EOT
 
 # -oso_prefix makes the object paths in the unstripped output (which the linker hashes into LC_UUID) relative to the
@@ -141,7 +146,7 @@ EOT
 B=$S/build
 meson setup "$B" "$S" --cross-file="$X" -Dbuildtype=release -Db_ndebug=true -Dvulkan-drivers=nouveau -Dgallium-drivers= -Dplatforms=macos \
   -Degl=disabled -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled -Dmesa-clc=system -Dshared-glapi=disabled \
-  -Dvulkan-layers= -Dtools= -Dbuild-tests=false -Dexpat=disabled -Dzstd=disabled -Dlibunwind=disabled \
+  -Dvulkan-layers= -Dtools= -Dbuild-tests=false -Dexpat=disabled -Dzlib=disabled -Dzstd=disabled -Dlibunwind=disabled \
   -Dlmsensors=disabled -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dspirv-tools=disabled \
   "-Dc_args=-ffile-prefix-map=$S=/src -ffile-prefix-map=$HOME=/build" "-Dcpp_args=-ffile-prefix-map=$S=/src -ffile-prefix-map=$HOME=/build" \
   "-Drust_args=--remap-path-prefix=$S=/src --remap-path-prefix=$HOME=/build" \
