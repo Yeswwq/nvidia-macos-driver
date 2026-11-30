@@ -1,0 +1,4 @@
+interface:
+  display_name: "NullMoth Perf Troubleshooting"
+  short_description: "Measure, isolate, and reject unsafe performance patches."
+  default_prompt: "Investigate this NullMoth performance issue with evidence levels, component isolation, and regression tests."
