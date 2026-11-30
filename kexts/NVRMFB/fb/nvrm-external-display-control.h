@@ -14,6 +14,7 @@
 // test cover the exact schedule without compiling the framebuffer.
 namespace nvrm_external_display_control {
 
+static constexpr const char *kBrightnessSourceKey = "brightness-source";
 constexpr unsigned kProbeFirstDelayMs = 350;
 constexpr unsigned kProbeMaxDelayMs = 2000;
 constexpr unsigned kProbeMaxRetries = 12;

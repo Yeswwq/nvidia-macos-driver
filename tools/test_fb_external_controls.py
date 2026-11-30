@@ -53,6 +53,12 @@ def framebuffer_checks(source):
     require(source, "waitingForProbe()", "the late gate retry must not replace an unrelated probe")
     require(source, "scheduleExternalProbeIfWaiting();", "gate creation must retry only a waiting display")
     require(source, "IOLock *fExternalControlLock", "handler publication must be atomic with callbacks")
+    require(source, "params->setObject(nvrm_external_display_control::kBrightnessSourceKey",
+            "the hardware value must be the initial source after reconnect")
+    require(source, "brightnessRead && ownsBrightness && display->setProperty",
+            "only a fresh hardware read may replace an existing display parameter dictionary")
+    require(source, 'setProperty("NVRMExternalBrightnessInitial"',
+            "initial hardware brightness must remain observable for hardware validation")
     publish = extract(source, "void NVRMNVDAFramebuffer::publishExternalDisplayControls(")
     stop = extract(source, "void NVRMNVDAFramebuffer::stop(")
     assert publish.index("IOLockLock(fExternalControlLock);") < \
@@ -219,8 +225,11 @@ public:
     static OSDictionary *withCapacity(unsigned) { return new OSDictionary; }
     static OSDictionary *withDictionary(OSDictionary *) { return new OSDictionary; }
     OSObject *getObject(const OSSymbol *key) {
-        return key == gIODisplayBrightnessKey ? static_cast<OSObject *>(gBrightness) : nullptr;
+        return static_cast<const void *>(key) == static_cast<const void *>(gIODisplayBrightnessKey) ?
+            static_cast<OSObject *>(gBrightness) : nullptr;
     }
+    bool setObject(const char *, OSObject *) { return true; }
+    OSObject *getObject(const char *) { return nullptr; }
     void removeObject(const OSSymbol *) { gBrightness = nullptr; }
     static OSObject *gBrightness;
 };
@@ -229,6 +238,11 @@ OSObject *OSDictionary::gBrightness;
 class OSData : public OSObject {
 public:
     static OSData *withBytes(const void *, unsigned) { return new OSData; }
+};
+
+class OSNumber : public OSObject {
+public:
+    static OSNumber *withNumber(UInt32, int) { return new OSNumber; }
 };
 
 struct IODisplay : public OSObject {

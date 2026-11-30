@@ -6169,19 +6169,27 @@ bool NVRMExternalDisplayControls::publishParametersLocked(IODisplay *display, un
     if (!params)
         return false;
 
-    // Brightness is the functional addition of this branch. Leave any
-    // brightness control already provided by Apple or another handler alone.
+    // Brightness is the functional addition of this branch. The sink's current
+    // MCCS value is the authority on reconnect: a value from an earlier
+    // IODisplay parameter dictionary or a driver-side default must not make
+    // the desktop rewrite what was set on the monitor's own controls.
     UInt32 brightness = 0, brightnessMaximum = 0, brightnessGeneration = 0;
     const bool missingBrightness = !params->getObject(gIODisplayBrightnessKey);
     bool ownsBrightness = false;
-    if (missingBrightness) {
+    bool brightnessRead = false;
+    bool otherOwner = !missingBrightness &&
+        !params->getObject(nvrm_external_display_control::kBrightnessSourceKey);
+    if (!otherOwner) {
         const NVRMVcpReply reply = framebuffer->readExternalControl(
             kNvrmVcpBrightness, brightness, brightnessMaximum, brightnessGeneration, replyMs);
+        brightnessRead = reply == NVRMVcpReply::valid;
         if (reply == NVRMVcpReply::valid &&
             nvrm_external_display_control::valueFits(brightness) &&
             brightnessMaximum && brightness <= brightnessMaximum &&
             IODisplay::addParameter(params, gIODisplayBrightnessKey, 0, (SInt32)brightnessMaximum) &&
-            IODisplay::setParameter(params, gIODisplayBrightnessKey, (SInt32)brightness)) {
+            IODisplay::setParameter(params, gIODisplayBrightnessKey, (SInt32)brightness) &&
+            params->setObject(nvrm_external_display_control::kBrightnessSourceKey,
+                              OSNumber::withNumber(brightness, 32))) {
             ownsBrightness = true;
         } else {
             params->removeObject(gIODisplayBrightnessKey);
@@ -6199,7 +6207,10 @@ bool NVRMExternalDisplayControls::publishParametersLocked(IODisplay *display, un
             return false;
         }
     }
-    if (ownsBrightness && display->setProperty(gIODisplayParametersKey, params)) {
+    // A freshly read hardware value wins even when an older AppleDisplay
+    // dictionary already carried a brightness entry. Republish the dictionary
+    // only after a successful read; without one, keep the established owner.
+    if (brightnessRead && ownsBrightness && display->setProperty(gIODisplayParametersKey, params)) {
         OSSafeReleaseNULL(fParameters);
         fParameters = params;
         OSSafeReleaseNULL(fCapability);
@@ -6211,6 +6222,7 @@ bool NVRMExternalDisplayControls::publishParametersLocked(IODisplay *display, un
         fState.brightnessMaximum = brightnessMaximum;
         fState.brightnessGeneration = brightnessGeneration;
         framebuffer->setProperty("NVRMExternalBrightnessMaximum", brightnessMaximum, 32);
+        framebuffer->setProperty("NVRMExternalBrightnessInitial", brightness, 32);
         BLLOG("external brightness: published for %s at %u/%u",
               display->getName(), brightness, brightnessMaximum);
         return true;
