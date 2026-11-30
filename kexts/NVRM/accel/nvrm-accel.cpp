@@ -2439,7 +2439,8 @@ int thread_call_enter(struct thread_call *call);
 struct NVIopAsync { void *pipe; IOService *fb; IOSurface *s; struct NVRMFlipRequest f; volatile SInt32 busy; struct thread_call *call;
                     IOSurface *next; struct NVRMFlipRequest nextF; };
 static NVIopAsync gIopAs[kNvMaxFB];
-static SInt32 gIopAsyncRefuseRun;
+static SInt32 gIopAsyncRefuseRun[kNvMaxFB];
+static bool gIopAsyncHeadOff[kNvMaxFB];
 // WindowServer's next present waits here while the previous asynchronous flip is still on its way to the panel. It
 // waited in IOSleep(1) steps, each overshooting by a millisecond or more - a large slice of a 6.9 ms frame at 144 Hz,
 // where the desktop then ran near half the panel rate. The flip's worker wakes the waiter when it finishes; the busy
@@ -2484,7 +2485,7 @@ static void nvAccelIopAsyncRun(void *p0, void *)
     if (sym) sym->release();
     const int outcome = nvAccelFlipOutcome(rr);
     if (outcome == kNvFlipShown) {
-        gIopAsyncRefuseRun = 0;
+        gIopAsyncRefuseRun[head] = 0;
         if (gIopFlipPrev[head]) ((OSObject *)gIopFlipPrev[head])->release();
         gIopFlipPrev[head] = gIopFlipFront[head]; gIopFlipFront[head] = s; gIopFlipped[head] = true;
         const SInt64 n = OSAddAtomic64(1, &gCntIopFlip); OSAddAtomic64(1, &gCntIopAsync);
@@ -2500,9 +2501,10 @@ static void nvAccelIopAsyncRun(void *p0, void *)
         OSAddAtomic64(1, &gCntIopAsyncRefused); OSAddAtomic64(1, &gCntIopFlipNo[7]);
         if (gIopFlipLogs < 8) { gIopFlipLogs++; ALOG("iop: async flip REFUSED (0x%x, flipResult %d) head %u -- that frame is not on the panel",
                                                      (unsigned)rr, e->f.flipResult, head); }
-        if (++gIopAsyncRefuseRun >= 3 && gIopAsync) {
-            gIopAsync = 0;
-            ALOG("iop: b89k 3 async refusals in a row -- debug.nvaccel_iop_async=0 (synchronous flip, which copies on refusal)");
+        if (++gIopAsyncRefuseRun[head] >= 3 && gIopAsync && !gIopAsyncHeadOff[head]) {
+            gIopAsyncHeadOff[head] = true;
+            ALOG("iop: 3 async refusals in a row on head %u -- this head falls back to synchronous flip; other heads keep async",
+                 head);
         }
         ((OSObject *)s)->release();
     }
@@ -2605,7 +2607,7 @@ static bool nvAccelIopFlip(IOService *fb, unsigned head, IOSurface *s, void *pip
     if (!W || !H || P < 4 * W || H * P > bytes) return nvAccelIopFlipNo(6);
     struct NVRMFlipRequest f; nvSVZero(&f, sizeof f);
     f.version = NVRM_FLIP_ABI_VERSION; f.kapiMemory = kmem; f.allocationCookie = vm->fAllocationCookie; f.width = (unsigned)W; f.height = (unsigned)H; f.pitch = (unsigned)P;
-    if (gIopAsync && pipe) return nvAccelIopAsyncStart(pipe, fb, head, s, &f);
+    if (gIopAsync && !gIopAsyncHeadOff[head] && pipe) return nvAccelIopAsyncStart(pipe, fb, head, s, &f);
     nvSurfWaitReady(s->getSurfaceID());
     const OSSymbol *sym = OSSymbol::withCStringNoCopy("nvFlipToSurfacePure");
     IOReturn rr = sym ? fb->callPlatformFunction(sym, false, &f, nullptr, nullptr, nullptr) : kIOReturnNoMemory;
