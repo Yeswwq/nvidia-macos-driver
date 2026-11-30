@@ -16,10 +16,18 @@ fixture = r'''
 #include <thread>
 using IOSimpleLock = std::mutex;
 typedef long long SInt64;  // a kernel type the extracted destructor now uses
+static unsigned gNVSVLockMiss;
 static void IOSimpleLockLock(IOSimpleLock *lock) { lock->lock(); }
 static void IOSimpleLockUnlock(IOSimpleLock *lock) { lock->unlock(); }
+static IOSimpleLock *IOSimpleLockAlloc() { return new IOSimpleLock; }
+static void IOSimpleLockFree(IOSimpleLock *lock) { delete lock; }
+static bool OSCompareAndSwapPtr(void *oldValue, void *newValue, void *volatile *value)
+{
+    return __sync_bool_compare_and_swap(value, oldValue, newValue);
+}
 struct Descriptor { unsigned releases=0; void release() { releases++; } };
 static unsigned gCntResFree;
+static int OSAddAtomic(int n, unsigned *value) { return __atomic_add_fetch(value, n, __ATOMIC_RELAXED); }
 static void OSAddAtomic64(int n, unsigned *value) { *value+=n; }
 struct IOAccelResource2 { unsigned freed=0; void free() { freed++; } };
 struct NVResource : IOAccelResource2 { Descriptor *fApDesc=nullptr; void free(); };
@@ -29,6 +37,7 @@ int main() {
     NVResource beforeInit; beforeInit.free(); assert(beforeInit.freed==1);
     IOSimpleLock lock; gNVSVPendLock=&lock;
     NVResource oldOwner, newOwner, unrelated;
+    assert(nvSVPendLock()==&lock);
     assert(nvSVPend(7,1,&oldOwner)); assert(nvSVPend(7,1,&newOwner));
     oldOwner.free(); assert(nvSVPend(7,2));
     unrelated.free(); assert(nvSVPend(7,2));
@@ -42,7 +51,9 @@ int main() {
     assert(descriptor.releases==10000);
     NVResource owners[kNVSVPend];
     for(unsigned i=0;i<kNVSVPend;i++) assert(nvSVPend(i+1,1,&owners[i]));
+    unsigned misses=gNVSVLockMiss;
     assert(!nvSVPend(kNVSVPend+1,1,&unrelated));
+    assert(gNVSVLockMiss==misses+1);
     owners[17].free(); assert(nvSVPend(kNVSVPend+1,1,&unrelated));
     unrelated.free();
     for(unsigned i=0;i<kNVSVPend;i++) nvSVForgetResource(&owners[i]);

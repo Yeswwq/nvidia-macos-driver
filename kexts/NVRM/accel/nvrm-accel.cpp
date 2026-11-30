@@ -2036,12 +2036,24 @@ enum { kNVSVPend = 512 };
 static unsigned gNVSVPendId[kNVSVPend];
 static NVResource *gNVSVPendResource[kNVSVPend];
 static IOSimpleLock *gNVSVPendLock;
+static IOSimpleLock *nvSVPendLock()
+{
+    IOSimpleLock *lock = __atomic_load_n(&gNVSVPendLock, __ATOMIC_ACQUIRE);
+    if (!lock) {
+        lock = IOSimpleLockAlloc();
+        if (lock && !OSCompareAndSwapPtr(nullptr, lock, (void *volatile *)&gNVSVPendLock))
+            IOSimpleLockFree(lock);
+        lock = __atomic_load_n(&gNVSVPendLock, __ATOMIC_ACQUIRE);
+    }
+    return lock;
+}
 static bool nvSVPend(unsigned id, int op, NVResource *resource = nullptr)
 {
     if (!id) return op == 1 ? false : false;
-    if (!gNVSVPendLock) return op == 1 ? false : false;
+    IOSimpleLock *lock = nvSVPendLock();
+    if (!lock) return op == 1 ? false : false;
     bool r = false; int freeSlot = -1;
-    IOSimpleLockLock(gNVSVPendLock);
+    IOSimpleLockLock(lock);
     for (int i = 0; i < kNVSVPend; i++) {
         if (gNVSVPendId[i] == id) {
             r = true;
@@ -2051,22 +2063,31 @@ static bool nvSVPend(unsigned id, int op, NVResource *resource = nullptr)
         }
         if (!gNVSVPendId[i] && freeSlot < 0) freeSlot = i;
     }
-    if (op == 1 && !r) { if (freeSlot >= 0) { gNVSVPendId[freeSlot] = id; gNVSVPendResource[freeSlot] = resource; r = true; } }
-    else if (op == 1) r = true;
-    IOSimpleLockUnlock(gNVSVPendLock);
+    if (op == 1 && !r) {
+        if (freeSlot >= 0) {
+            gNVSVPendId[freeSlot] = id;
+            gNVSVPendResource[freeSlot] = resource;
+            r = true;
+        } else {
+            OSAddAtomic(1, &gNVSVLockMiss);
+        }
+    }
+    IOSimpleLockUnlock(lock);
     return r;
 }
 // A pending mark belongs to the resource that last dirtied the surface. Never
 // dereference a device cache during destruction, or clear a newer owner's mark.
 static void nvSVForgetResource(NVResource *resource)
 {
-    if (!resource || !gNVSVPendLock) return;
-    IOSimpleLockLock(gNVSVPendLock);
+    if (!resource) return;
+    IOSimpleLock *lock = nvSVPendLock();
+    if (!lock) return;
+    IOSimpleLockLock(lock);
     for (unsigned i = 0; i < kNVSVPend; i++) if (gNVSVPendResource[i] == resource) {
         gNVSVPendId[i] = 0;
         gNVSVPendResource[i] = nullptr;
     }
-    IOSimpleLockUnlock(gNVSVPendLock);
+    IOSimpleLockUnlock(lock);
 }
 static void    *gNVSVRoot;
 static unsigned gNVSVOk, gNVSVRefused;
@@ -2084,7 +2105,6 @@ static unsigned nvAccelSurfDirty(void *cache, NVResource *res, unsigned plane)
     unsigned int fl = *(volatile unsigned int *)(r + kNvResFlags);
     volatile unsigned short *valid = *(unsigned short *volatile *)(r + kNvResValid);
     if (type != 0xc0 || (fl & 0x8000) || !valid || plane > 15) return NVRM_SS_NO_CACHE;
-    if (!gNVSVPendLock) gNVSVPendLock = IOSimpleLockAlloc();
     if (!nvSVPend(_ZNK9IOSurface12getSurfaceIDEv(*(void *volatile *)((unsigned char *)cache + 0x10)), 1, res)) return NVRM_SS_NO_CACHE;
     _ZN20IOSurfaceDeviceCache10setCurrentEv(cache);
     valid[6] |= (unsigned short)(1u << plane);
