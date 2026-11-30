@@ -15,6 +15,8 @@ check('install.sh stops when the package has no libnvencvt.dylib', i > 0 and 'di
 first_change = min(x for x in (inst.find('INSTALLING=1'), inst.find('ditto "$HERE/Library/GPUBundles/$b"')) if x > 0)
 check('the check comes before the install changes anything', 0 < i < first_change)
 stage = root / 'package/stage_nvencvt.sh'
+check('the codec build sets an installed-name identity',
+      'install_name_tool -id @rpath/libnvencvt.dylib' in (root / 'build/build_nvencvt.sh').read_text())
 if stage.exists() and platform.system() == 'Darwin' and shutil.which('clang'):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)

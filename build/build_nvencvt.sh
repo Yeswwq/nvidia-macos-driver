@@ -38,6 +38,7 @@ ssh "$H" "cd $R/src && xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -W
   -framework IOKit -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
   -framework Accelerate -framework IOSurface 2>../out/build.err" \
   || { ssh "$H" "grep ' error:' $R/out/build.err | head -20"; exit 1; }
+ssh "$H" "install_name_tool -id @rpath/libnvencvt.dylib $R/out/libnvencvt.dylib && codesign -f -s - $R/out/libnvencvt.dylib"
 mkdir -p "$OUT"
 scp -q "$H:$R/out/libnvencvt.dylib" "$H:$R/out/build.err" "$OUT/"
 bash "$HERE/build/warn_ceiling.sh" nvencvt "$(grep -c ': warning:' "$OUT/build.err" || true)" "$OUT/build.err" || exit 4

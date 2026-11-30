@@ -65,6 +65,8 @@ for l in sys.stdin:
     assert l.startswith("cc "), l[:40]
     l = "clang -arch x86_64 -mmacosx-version-min=15.0 -mkernel -DNV_DARWIN -fcf-protection=branch " + l[3:]
     l = l.replace(" -mcmodel=kernel", "").replace(" -fno-pic", "")
+    # XNU does not export the return thunk named by NVIDIA's Linux compiler flags.
+    l = l.replace(" -mfunction-return=thunk-extern ", " -mfunction-return=keep ")
     print(l)' > "$O/compile_cmds.sh"
 n=$(wc -l < "$O/compile_cmds.sh"); echo "compile commands: $n"
 rm -rf "$O/.err"; mkdir -p "$O/.err"

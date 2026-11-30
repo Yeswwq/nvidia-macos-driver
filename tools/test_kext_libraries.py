@@ -54,8 +54,26 @@ with tempfile.TemporaryDirectory() as d:
     (t / "Empty.kext/Contents/MacOS").mkdir(parents=True)
     rc, out = check(t / "Empty.kext")
     arm("a folder that is not a complete kext is refused, not passed", rc != 0 and "not a complete kext" in out, out)
+    thunk = kext(t, "Thunk", None, ["com.apple.kpi.iokit"])
+    thunk_src = t / "thunk.c"
+    thunk_src.write_text('extern void __x86_return_thunk(void);\nvoid use_thunk(void) { __x86_return_thunk(); }\n')
+    subprocess.run(["xcrun", "clang", "-arch", "x86_64", "-c", str(thunk_src),
+                    "-o", str(thunk / "Contents/MacOS/Thunk")], check=True, capture_output=True)
+    rc, out = check(thunk)
+    arm("an XNU-unavailable return thunk import is refused",
+        rc != 0 and "___x86_return_thunk" in out and "rebuild without" in out, out)
 plist = plistlib.loads((ROOT / "kexts/NMKbdBacklight/Info.plist").read_bytes())
 arm("the keyboard backlight plugin lists IOHIDFamily", "com.apple.iokit.IOHIDFamily" in plist["OSBundleLibraries"])
 arm("its build runs the check", "check_kext_libraries.sh" in (ROOT / "kexts/NMKbdBacklight/build.sh").read_text())
 arm("the package gate runs the check on every kext", "check_kext_libraries.sh" in (ROOT / "package/check_package.sh").read_text())
+rm_build = (ROOT / "build/build_rm620.sh").read_text()
+kms_build = (ROOT / "build/build_kms620.sh").read_text()
+for name, src in (("RM", rm_build), ("NVKMS", kms_build)):
+    arm(f"the {name} build replaces the XNU-unavailable vendor return thunk",
+        "-mfunction-return=thunk-extern" in src and "-mfunction-return=keep" in src)
+arm("the NVKMS compiler transform itself parses",
+    subprocess.run(["/bin/bash", "-n", str(ROOT / "build/build_kms620.sh")],
+                   capture_output=True).returncode == 0)
+arm("the NVKMS build does not reuse objects from an older compiler policy",
+    'rm -f "$O"/*.o "$O/libnvkms.a"' in kms_build)
 print("FAILED" if fails else "PASS"); sys.exit(1 if fails else 0)
