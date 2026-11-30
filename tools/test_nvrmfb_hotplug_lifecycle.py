@@ -33,6 +33,8 @@ assert 'fb->fDpyLost = true;' in missing and 'fb->fEdidSize = 0;' in missing and
 assert hotplug.index('if (sl) IORecursiveLockUnlock(sl);') < hotplug.index('notify[f]->notifyConnectionChanged(500);')
 assert hotplug.index('if (sl) IORecursiveLockUnlock(sl);') < hotplug.index('fb->reflip()')
 assert 'fb->fDpyLost = false;' in hotplug and 'fb->notifyConnectionChanged(500);' in hotplug
+assert hotplug.count('bumpDdcSinkGeneration();') >= 3
+assert hotplug.count('NVRMNVDAFramebuffer::invalidateExternalControls(fb,') >= 3
 assert 'fb->fSurf =' not in hotplug and 'fb->fSize =' not in hotplug
 fixture = r'''
 #include <cassert>

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # The one switch for hybrid laptops: boot-arg nmhybrid.
 #   hybrid_switch.sh status          what is set now
 #   hybrid_switch.sh copy            nmhybrid=1  frames are copied into the other GPU's panel, changed pixels only

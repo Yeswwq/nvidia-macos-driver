@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_glue.sh <SDK of the release (holds OpenGL/gliDispatch.h)> <Mesa build dir> <out dir> <release label>
 # 1. Generates the function-table file for the release from its own header and Mesa's entry-stub symbols.
 # 2. Compiles it and the Apple-extension entries for x86_64 at deployment target 10.7 (Mesa's own floor).

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage.sh <build outputs folder (holds rel-out/, engine-out/, kext-out/)> <stage dir>
 # Assembles, per release, the folder tree of what would be placed on that release, plus a manifest. It only copies
 # build outputs into the stage dir: nothing is installed, no system path is written, no installer is run.

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Read actual payload load commands. Status 3 means a non-Mach-O resource.
 set -u
 RUNTIME_CHECK="$(cd "$(dirname "$0")" && pwd)/nullmoth-runtime-check"

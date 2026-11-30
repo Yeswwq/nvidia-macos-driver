@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_context.sh <folder holding the 10.11 framework headers> <Mesa build dir (build_mesa_gl.sh)> <out dir> [library root for the import check ...]
 #
 # Builds the engine bundle WITH the context layer for x86_64 at deployment target 10.11 and proves it offline:

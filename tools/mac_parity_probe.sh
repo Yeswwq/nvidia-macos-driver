@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Prints what macOS itself reports about the Mac features that depend on hardware and drivers, one line per feature:
 #   feature <TAB> state <TAB> evidence          state is yes, no or unknown
 # It only reads (system_profiler, fdesetup, pmset, csrutil, ifconfig); run it on a real Mac and on a NullMoth Mac and

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Builds NMGopFB, the panel provider that publishes the firmware framebuffer of an AMD integrated GPU as head 4 of the
 # NVIDIA accelerator. Flags are NMIntelFB's. Usage: build.sh [outdir] [min-macos: 15.0 default, or 26.0]
 set -u

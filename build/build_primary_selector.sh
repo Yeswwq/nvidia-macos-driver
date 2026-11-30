@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_primary_selector.sh <out>: optional primary-GPU selector for a release package.
 # Install under Library/Extensions/NVPrimarySelector.kext only when opted in.
 set -euo pipefail

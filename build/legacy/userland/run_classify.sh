@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # run_classify.sh <plugin source dir> <floor> <out.tsv>: classify every unguarded-availability site of the plugin.
 # Environment: LLVM_PREFIX (an LLVM install with libclang and its python package), MESA_INC (Mesa include folder),
 # PYVER (python minor version of that package folder, default 3.9).

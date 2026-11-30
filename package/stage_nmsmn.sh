@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage_nmsmn.sh <NMSMN.kext> <ryzenadj> <sha256> <pkgroot>: puts the Ryzen power parts into a driver package root.
 #   <pkgroot>/Library/NullMoth/kexts/NMSMN.kext      the SMU access kext (build: kexts/NMSMN/build.sh <out> 15.0)
 #   <pkgroot>/Library/NullMoth/ryzenadj/ryzenadj     NullMoth's RyzenAdj build (tools/ryzenadj-macos/build.sh)

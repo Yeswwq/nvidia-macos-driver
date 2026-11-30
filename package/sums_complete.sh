@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # sums_complete.sh <pkgroot>: every regular file in a package tree must have a line in its SHA256SUMS.
 # `shasum -c SHA256SUMS` only checks the files the list names; a file the list leaves out passes it unread, and install.sh
 # copies whole folders (Library/NullMoth/kexts, the bundles) as root. install.sh runs this after `shasum -c` on its private

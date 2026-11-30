@@ -13,9 +13,28 @@ static int fake_ugid, fake_root;
 extern char **environ;
 static int fails;
 static void arm(const char *what, int ok) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; }
+/* The shell that starts this test may already export driver knobs; drop them so the counts below are exact. Names are
+   copied first because unsetenv moves the environment vector. */
+static void drop_inherited_knobs(void)
+{
+    char *names[256]; unsigned n = 0;
+    for (char **e = environ; e && *e && n < 256; e++) {
+        const char *eq = strchr(*e, '=');
+        if (!eq) continue;
+        size_t len = (size_t)(eq - *e);
+        if (!(len > 5 && (!strncmp(*e, "NVMTL_", 6) || !strncmp(*e, "NVK_", 4) || !strncmp(*e, "NAK_", 4) ||
+                          !strncmp(*e, "NVRM_", 5) || !strncmp(*e, "METAL2VULKAN_", 13) ||
+                          !strncmp(*e, "ELFHOST_", 8) || !strncmp(*e, "MESA_", 5) || !strncmp(*e, "NIR_", 4) ||
+                          !strncmp(*e, "RADV_", 5) || !strncmp(*e, "ACO_", 4))))
+            continue;
+        names[n] = strndup(*e, len);
+        if (names[n]) n++;
+    }
+    for (unsigned i = 0; i < n; i++) { unsetenv(names[i]); free(names[i]); }
+}
 static void fresh(void)
 {
-    unsetenv("NVMTL_PROCESS_ENV");
+    drop_inherited_knobs();
     setenv("NVMTL_SHARED_VRAM", "1", 1); setenv("NVMTL_GSUB_INFLIGHT", "2", 1); setenv("NVK_LOCAL_MAP_SYSMEM", "0", 1);
     setenv("NAK_DEBUG", "print", 1); setenv("NVRM_EVENT_WAIT", "1", 1);
     setenv("NVMTL_PRESENT_INLINE", "1", 1); setenv("NVMTL_UNIFORM_CBUF", "0", 1); setenv("NVMTL_UNIFORM_CBUF_STATS", "1", 1);

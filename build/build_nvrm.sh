@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_nvrm.sh <src> <ogkm tree> <out>: NVRM.kext (macOS 15, x86_64) from kexts/NVRM, linked against the RM core and the
 # NVKMS archive that were built in the open-gpu-kernel-modules tree (see build_rm620.sh / build_kms620.sh).
 #   <src>   the kexts/NVRM directory of the tree being built

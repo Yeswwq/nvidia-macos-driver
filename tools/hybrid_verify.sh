@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Reads the log of a hybrid-laptop boot and says which step of the path is proven.
 #   hybrid_verify.sh <logfile>      a saved kernel log (log show --last boot > file)
 #   hybrid_verify.sh                reads the live log of this boot and the live sysctls

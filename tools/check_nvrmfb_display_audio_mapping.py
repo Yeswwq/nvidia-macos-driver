@@ -6,6 +6,7 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
 fb = (root / 'kexts/NVRMFB/fb/nvrm-fb.cpp').read_text(encoding='utf-8')
+audio = (root / 'kexts/NVRMFB/fb/nvrm-audio-auto.inc').read_text(encoding='utf-8')
 eld = (root / 'kexts/NVRMFB/nvrm_eld.h').read_text(encoding='utf-8')
 
 def extract(text, marker):
@@ -21,15 +22,19 @@ def extract(text, marker):
 
 scan = extract(eld, 'static inline void nvrm_scan_cea(')
 connector = extract(fb, 'static NvU32 nvrmHdaConnectorType(')
-publish = extract(fb, 'void NVRMNVDAFramebuffer::publishDisplayAudioProperties()')
+publish_dispatch = extract(audio, 'void NVRMNVDAFramebuffer::publishDisplayAudioProperties()')
+audio_fire = extract(audio, 'void NVRMNVDAFramebuffer::audioFire(')
+publish = extract(fb, 'void NVRMNVDAFramebuffer::publishDisplayAudioPropertiesNow()')
 clear = extract(fb, 'void NVRMNVDAFramebuffer::clearDisplayAudioProperties()')
-assert 'NVRMFBDisplayAudioCodecInfo' in publish
-assert '{ 0x00, 0x01, 0x04, 0x00 }' in publish   # the default when no mapping is configured
+assert 'NVRMFBDisplayAudioCodecInfo' in audio_fire
+assert 'chosen[1] = 1; chosen[2] = 4;' in audio_fire   # the default when no mapping is configured
 assert 'if (!cea.has_audio || !connectorType || !hasPairing)' in publish
 assert 'for (size_t e = 1; e <= edid[126]; e++)' in scan
 assert all(f'"{key}"' in publish for key in ('connector-type', 'port-number', 'av-signal-type', 'audio-codec-info', 'IODisplayEDID'))
 assert all(f'removeProperty("{key}")' in clear for key in ('nvda-eld', 'hda-gfx', 'connector-type', 'port-number', 'av-signal-type', 'audio-codec-info', 'IODisplayEDID'))
 assert 'metaCast("IOPCIDevice")' in fb and 'OSDynamicCast(OSData, value)' in fb and 'OSDynamicCast(OSString, value)' in fb
+assert 'clearDisplayAudioProperties();' in publish_dispatch
+assert 'scheduleCall(fAudioCall, 0);' in publish_dispatch
 assert 'fb->clearDisplayAudioProperties()' in fb and 'fb->publishDisplayAudioProperties()' in fb
 
 fixture = r'''

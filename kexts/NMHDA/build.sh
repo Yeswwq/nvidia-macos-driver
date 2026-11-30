@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build.sh <Lilu DEBUG kext (its Contents/Resources holds the SDK)> <MacKernelSDK checkout> <out dir>  ->  <out>/NMHDA.kext
 # Lilu plugins build against acidanthera's MacKernelSDK (BSD-3), not Apple's Kernel.framework headers.
 set -euo pipefail

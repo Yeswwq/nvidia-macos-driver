@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # install-legacy.sh: install the NullMoth NVIDIA driver kit for one older macOS release (10.7 to 14). EXPERIMENTAL.
 #
 #     sudo sh install-legacy.sh [--run <NVIDIA-Linux-x86_64-620.70.06.run>] [--check]

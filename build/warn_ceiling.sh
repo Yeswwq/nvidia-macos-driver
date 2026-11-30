@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # warn_ceiling.sh <component> <warning count> [log]: stops a build whose compiler warnings rose above the committed ceiling
 # for <component> in build/warnings.txt ("<component> <ceiling>" per line). A component with no line has a ceiling of 0.
 # Lower a ceiling when warnings are fixed; never raise one to let a new warning through.

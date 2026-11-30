@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # codec_floors.sh <tree dir> <tag>: the video codec library at every floor, with every newer-API warning kept.
 # Environment: AUDIT, NVENC_HDR. Also builds the release line (floor 15, -Werror=unguarded-availability-new).
 A=${AUDIT:?}; H=${NVENC_HDR:?}; T=$1; O=$A/codec-$2; mkdir -p "$O"

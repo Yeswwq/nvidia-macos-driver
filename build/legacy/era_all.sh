@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # era_all.sh: test-build the kernel side for every release we hold headers and a kernel kit for, then check each
 # linked kext's imports against that release's real kernel and Apple kexts. One line of result per kext per release.
 B=${B:?set B to the folder holding sdk/ (unpacked SDKs), kdk/ (unpacked kernel kits) and out/}; H=$(cd "$(dirname "$0")" && pwd); S=$B/sdk

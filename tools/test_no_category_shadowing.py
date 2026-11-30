@@ -56,14 +56,30 @@ print(("ok   " if not bad else "FAIL ") + f"no category re-implements a method o
 for b in bad[:20]:
     print("     " + b)
 fails += bool(bad)
-# calibration: the NVMTLGL.m from before the fix must be caught, or a zero above proves nothing
-old = subprocess.run(["git", "-C", str(ROOT), "show", "c6619e54:plugin/NVMTLGL.m"], capture_output=True, text=True)
+# Calibration: the NVMTLGL.m from before the fix must be caught, or a zero above proves nothing.
+#
+# c6619e54 is the old fork's calibration revision. The public history was
+# rewritten into equivalent commits, so a full public clone cannot always
+# resolve it. Prefer that exact object when present; otherwise use the parent
+# of the merged fix that removed the same stubs. Both are the same old source
+# behavior, and the output names the revision actually used.
+CALIBRATION = "c6619e54"
+FALLBACK_FIX = "66eba27a2f0a20f51624e07bcf07145f2c6c4b9c"
+old = subprocess.run(["git", "-C", str(ROOT), "show", f"{CALIBRATION}:plugin/NVMTLGL.m"],
+                     capture_output=True, text=True)
+used = CALIBRATION
+if old.returncode != 0:
+    old = subprocess.run(["git", "-C", str(ROOT), "show", f"{FALLBACK_FIX}^:plugin/NVMTLGL.m"],
+                         capture_output=True, text=True)
+    used = FALLBACK_FIX + "^"
 if old.returncode == 0:
     texts = [t for t in tree(PLUGIN) if t[0] != "NVMTLGL.m"] + [("NVMTLGL.m", old.stdout)]
     hits = [b for b in shadowed(texts) if "dispatchThreadsPerTile" in b or "setTileBuffer:offset:atIndex:" in b]
-    print(("ok   " if len(hits) == 2 else "FAIL ") + f"control: the old stubs are caught ({len(hits)} of the 2 named)")
+    print(("ok   " if len(hits) == 2 else "FAIL ") +
+          f"control: the old stubs are caught ({len(hits)} of the 2 named, calibration {used})")
     fails += len(hits) != 2
 else:
-    print("UNKNOWN control: c6619e54 not in this checkout"); fails += 1
+    print(f"UNKNOWN control: neither {CALIBRATION} nor {FALLBACK_FIX}^ resolves plugin/NVMTLGL.m")
+    fails += 1
 print("FAILED %d" % fails if fails else "PASS all arms")
 sys.exit(1 if fails else 0)

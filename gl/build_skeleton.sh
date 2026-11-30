@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_skeleton.sh <10.6 SDK> <out dir> [reference dir]
 # Builds the two export skeletons for every release whose entry-point names were read from Apple's binaries
 # (gl/names), for x86_64 and i386, against the 10.6 SDK at deployment target 10.6, then compares the exports of each

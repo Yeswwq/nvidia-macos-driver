@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # test_osver.sh - libnvmtl_osver.dylib end to end, on this Mac, no GPU. Builds the library (for this Mac's architecture,
 # with the test-only NVMTL_OSVER_TEST_REAL switch) and a stand-in program linked with a weak load command for it, inside
 # app bundles named like the game and like another program, then checks what the program's FIRST read sees.

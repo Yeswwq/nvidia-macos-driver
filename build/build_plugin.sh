@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 N=$HOME/nvmtl-build; S=$N/LIVE/plugin; L=$N/build.lock

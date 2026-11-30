@@ -60,9 +60,20 @@ arm("no flag file is tested with access() or opened with fopen() any more", not 
 arm("no diagnostic output is opened with fopen()", "fopen(p, " not in src and 'fopen(sf ? sf' not in src)
 arm("all eight flag tests go through the rule", src.count('nvencvt_flag("/tmp/') + src.count('nvencvt_flag_open("/tmp/') == 8,
     src.count('nvencvt_flag("/tmp/') + src.count('nvencvt_flag_open("/tmp/'))
-old = subprocess.run(["git", "-C", str(R), "show", "406d9824:vendor/nvenc/vt/nvencvt.c"], capture_output=True, text=True)
+# The old fork SHA may be gone after a public-history rewrite. If so, use the
+# parent of the equivalent merged fix; it has the same access()/fopen() calls.
+CALIBRATION = "406d9824"
+FALLBACK_FIX = "728838fa9ab2f5efabe2b1ab9c9cfe80f8ca543c"
+old = subprocess.run(["git", "-C", str(R), "show", f"{CALIBRATION}:vendor/nvenc/vt/nvencvt.c"],
+                     capture_output=True, text=True)
+used = CALIBRATION
+if old.returncode != 0:
+    old = subprocess.run(["git", "-C", str(R), "show", f"{FALLBACK_FIX}^:vendor/nvenc/vt/nvencvt.c"],
+                         capture_output=True, text=True)
+    used = FALLBACK_FIX + "^"
 if old.returncode == 0:
-    arm("control: the library before this change tested /tmp flag files with access()", 'access("/tmp/nvencvt.dump", F_OK)' in old.stdout)
+    arm(f"control: the library before this change tested /tmp flag files with access() (calibration {used})",
+        'access("/tmp/nvencvt.dump", F_OK)' in old.stdout)
 else:
-    arm("control: the earlier library is readable", False, old.stderr)
+    arm(f"control: neither {CALIBRATION} nor {FALLBACK_FIX}^ resolves the earlier library", False)
 print("FAILED" if fails else "PASS"); sys.exit(1 if fails else 0)

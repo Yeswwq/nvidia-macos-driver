@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # dmc_fetch.sh --dest DIR [--installed DIR]
 #
 # Puts Intel's display microcontroller firmware under DIR/i915/ without the package carrying it. The files are Intel's,

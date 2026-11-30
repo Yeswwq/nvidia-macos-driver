@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # xlate_floor.sh <driver tree> <out dir>: the shader translator for OS X 10.11. Test build, nothing is installed.
 # The Rust toolchain's own floor is 10.12, so the library is built for 10.12 with the one call 10.11 lacks defined
 # inside it (translator/wrapper/legacy/floor_shim.c), and its recorded minimum system is then set to 10.11.

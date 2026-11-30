@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build.sh <out-dir>: compile the shader library and the oracle for arm64 (Apple reference) and x86_64 (NVIDIA driver).
 # Needs the Metal toolchain. The library targets macOS 26 so both the Apple driver and the plugin load it.
 set -euo pipefail

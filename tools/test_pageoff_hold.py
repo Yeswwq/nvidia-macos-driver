@@ -30,11 +30,21 @@ def held(src):
 new = held((R / SRC).read_text())
 arm("the unlocked wait is still in pageoff (the check looked at the right function)", new is not None)
 arm("the resource and the accelerator are held before the lock is released, until the function returns", new is True)
-old = subprocess.run(["git", "-C", str(R), "show", f"406d9824:{SRC}"], capture_output=True, text=True)
+# The old fork SHA may be gone after a public-history rewrite. If so, use the
+# parent of the equivalent merged fix; it releases the same unlocked wait
+# without holding either object.
+CALIBRATION = "406d9824"
+FALLBACK_FIX = "f05584a74279c106d37c14cf24fbaa0ceea805fd"
+old = subprocess.run(["git", "-C", str(R), "show", f"{CALIBRATION}:{SRC}"], capture_output=True, text=True)
+used = CALIBRATION
+if old.returncode != 0:
+    old = subprocess.run(["git", "-C", str(R), "show", f"{FALLBACK_FIX}^:{SRC}"], capture_output=True, text=True)
+    used = FALLBACK_FIX + "^"
 if old.returncode == 0:
-    arm("control: the earlier source released the lock with nothing held", held(old.stdout) is False)
+    arm(f"control: the earlier source released the lock with nothing held (calibration {used})",
+        held(old.stdout) is False)
 else:
-    arm("control: the earlier source is readable", False, old.stderr)
+    arm(f"control: neither {CALIBRATION} nor {FALLBACK_FIX}^ resolves the earlier source", False)
 src = (R / SRC).read_text()
 arm("the switch stays off by default and only root can turn it on", "&gPoUnlocked, 0," in src and "static int gPoUnlocked" in src or "gPoUnlocked = 0" in src)
 print("FAILED" if fails else "PASS"); sys.exit(1 if fails else 0)

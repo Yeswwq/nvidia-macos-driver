@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # fw_fetch.sh --dest DIR [--run FILE] [--installed DIR]
 #
 # Puts the GSP firmware for the NVIDIA 620.70.06 driver under DIR/nvidia/620.70.06/ without the package carrying it.

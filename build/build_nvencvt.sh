@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_nvencvt.sh <git-rev> <out-dir>: libnvencvt.dylib from vendor/nvenc at <git-rev>, built on the build Mac
 # (ssh host $NULLMOTH_BUILD_HOST) for x86_64 and macOS 15, and copied back to <out-dir>. The package puts it in
 # NVMTLDriver.bundle/Contents/MacOS/, root-owned; the plugin refuses it otherwise.

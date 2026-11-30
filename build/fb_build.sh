@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # fb_build.sh <kexts dir> <out>: build NVRMFB.kext (the framebuffer) from kexts/NVRMFB.
 # NVRMFB includes only NVKMS's interface headers and NVIDIA's basic types, and finds the NVKMS function table at run
 # time, so it needs no RM build: OGKM=<an open-gpu-kernel-modules checkout with src/nvidia-modeset and src/common>.

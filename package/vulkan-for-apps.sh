@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # vulkan-for-apps.sh: make the driver's Vulkan implementation (NVK) visible to macOS applications that use the standard
 # Vulkan loader. Off by default; this script is the switch.
 #

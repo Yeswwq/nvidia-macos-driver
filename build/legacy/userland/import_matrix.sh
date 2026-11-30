@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # import_matrix.sh: every binary built for a floor against the real libraries of the release with that floor.
 # AUDIT = the audit folder. Output: logs/import-matrix.txt
 A=${AUDIT:?}; cd "$A" || exit 2; O=logs/import-matrix.txt; : > $O

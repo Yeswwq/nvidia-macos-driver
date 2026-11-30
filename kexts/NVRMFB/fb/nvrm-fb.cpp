@@ -48,9 +48,12 @@ static inline thread_call_t nvrmfbCall(thread_call_func_t fn, thread_call_param_
 #include "nvrm-fb-safety.h"
 #include "nvrmfb_scanout_reserve.h"
 #include <IOKit/i2c/IOI2CInterface.h>
+#include <IOKit/IOMessage.h>
 #include "../nvrm_ddc_abi.h"
+#include "../nvrm_ddc_control.h"
 #include "../nvrm_off_bar.h"
 #include "../nvrm_edp_backlight.h"
+#include "nvrm-external-display-control.h"
 #include "nvrm-allocation-table.h"
 static IORecursiveLock *startLock();
 class NVRMCallReference {
@@ -62,7 +65,7 @@ public:
 class NVRMDisplayGate {
     IORecursiveLock *lock;
 public:
-    NVRMDisplayGate() : lock(startLock()) { if (lock) IORecursiveLockLock(lock); }
+    explicit NVRMDisplayGate(IORecursiveLock *gate = startLock()) : lock(gate) { if (lock) IORecursiveLockLock(lock); }
     ~NVRMDisplayGate() { if (lock) IORecursiveLockUnlock(lock); }
     bool valid() const { return lock != nullptr; }
 };
@@ -548,7 +551,78 @@ void NVRMBacklightHandler::persistFire(thread_call_param_t p, thread_call_param_
 // counted as a failed start (nvrm_off.h).
 static int gGuardCleared;
 static void fbGuardCleared(const char *why);
+class NVRMNVDAFramebuffer;
+
+class NVRMDdcTransaction {
+    bool *flag;
+    bool acquired;
+public:
+    explicit NVRMDdcTransaction(bool *busy)
+        : flag(busy), acquired(!__atomic_exchange_n(flag, true, __ATOMIC_ACQUIRE)) {}
+    ~NVRMDdcTransaction()
+    {
+        if (acquired)
+            __atomic_store_n(flag, false, __ATOMIC_RELEASE);
+    }
+    bool held() const { return acquired; }
+};
+
+// External panels can answer MCCS only after their framebuffer has published
+// the DDC bus. The handler owns the display callback and retry state; the
+// framebuffer owns pacing, sink generation and teardown.
+//
+// IODisplay can call setDisplay() and doIntegerSet() while teardown detaches
+// the handler, so each public operation holds fStateLock for its full duration.
+// DDC transfers never run on the framebuffer's work loop: a display that answers
+// slowly must not stall another head's mode change or wake. Stop closes the
+// handler, cancels the thread calls, then waits for an admitted operation.
+class NVRMExternalDisplayControls : public IODisplayParameterHandler {
+    OSDeclareDefaultStructors(NVRMExternalDisplayControls)
+    NVRMNVDAFramebuffer *fFramebuffer = nullptr;
+    IOLock *fStateLock = nullptr;
+    OSDictionary *fParameters = nullptr;   // the dictionary we installed
+    OSData *fCapability = nullptr;         // the capability string we installed
+    IODisplay *fShownDisplay = nullptr;    // the display fParameters lives on
+    NVRMExternalControlState fState;
+    unsigned fOperations = 0;
+    bool fDraining = false;
+    bool fClosed = false;
+    IODisplay *fRetryDisplay = nullptr;
+    UInt32 fRetryGeneration = 0;
+    unsigned fRetriesLeft = 0;
+    unsigned fRetryDelayMs = 0;
+    bool publishParametersLocked(IODisplay *display, unsigned replyMs, bool &retry);
+    bool enterOperation();
+    void leaveOperation();
+public:
+    bool init() override;
+    void retryProbe();
+    void cancelProbe();
+    void close();
+    bool waitingForProbe();
+    bool drain();
+    void setFramebuffer(NVRMNVDAFramebuffer *framebuffer);
+    void invalidate(bool keepDisplay);
+    void free() override;
+    bool setDisplay(IODisplay *display) override;
+    bool doIntegerSet(OSDictionary *params, const OSSymbol *key, UInt32 value) override;
+    bool doDataSet(const OSSymbol *, OSData *) override { return false; }
+    bool doUpdate() override { return true; }
+};
+OSDefineMetaClassAndStructors(NVRMExternalDisplayControls, IODisplayParameterHandler)
+
+bool NVRMExternalDisplayControls::init()
+{
+    if (!IODisplayParameterHandler::init())
+        return false;
+    fStateLock = IOLockAlloc();
+    if (!fStateLock)
+        return false;
+    return true;
+}
+
 class NVRMNVDAFramebuffer : public IOFramebuffer {
+    friend class NVRMExternalDisplayControls;
     OSDeclareDefaultStructors(NVRMNVDAFramebuffer)
     struct NvKmsKapiFunctionsTable *fKms = nullptr; NvU32 fGpuId = 0; nvrm_phys_for_va_t fPhysForVa = nullptr;
     struct NvKmsKapiDevice *fDev = nullptr;
@@ -915,7 +989,35 @@ public:
     // DDC/CI (boot-arg nvrmfbddc=1): one I2C bus per external display, transfers run by NVRM (nvrm_ddc.cpp).
     IOReturn doI2CRequest(UInt32 bus, struct IOI2CBusTiming *timing, struct IOI2CRequest *request) override;
     bool fDdcOn = false;
+    NVRMExternalDisplayControls *fExternalControls = nullptr;
+    IOCommandGate *fExternalControlGate = nullptr;
+    thread_call_t fExternalControlCall = nullptr;
+    thread_call_t fExternalProbeCall = nullptr;
+    IORecursiveLock *fDdcSinkLock = nullptr;   // sink state, native writes; never held by frame flips
+    bool fDdcInFlight = false;
+    bool fDdcPowered = true;
+    UInt32 fDdcSinkGeneration = 1;
+    UInt32 fFastBrightnessReadGeneration = 0;
+    UInt64 fBrightnessPending = 0;             // generation << 32 | value + 1
+    UInt64 fBrightnessPendingAt = 0;           // paired with the request under fFlipCacheLock
+    UInt64 fDdcWriteAfter = 0;                 // read only while fDdcInFlight is held
+    UInt32 fDdcBusyRetries = 0;                // serial native-write callback only
+    bool fDdcObstructed = false;               // no new callback or client transfer during teardown
+    IOLock *fExternalControlLock = nullptr;    // publish/remove fExternalControls atomically
     void publishDdcBus();
+    void publishExternalDisplayControls();
+    static void externalControlWriteFire(thread_call_param_t, thread_call_param_t);
+    IOReturn writeExternalControl();
+    static void externalControlProbeFire(thread_call_param_t, thread_call_param_t);
+    IOReturn externalControlProbeGated(void *, void *, void *, void *);
+    void scheduleExternalProbeIfWaiting();
+    void scheduleExternalControlProbe(unsigned delayMs);
+    NVRMVcpReply readExternalControl(uint8_t code, UInt32 &value, UInt32 &maximum,
+                                     UInt32 &generation, unsigned delayMs);
+    bool queueExternalControl(uint8_t code, UInt32 value, UInt32 generation);
+    void bumpDdcSinkGeneration();
+    static void invalidateExternalControls(NVRMNVDAFramebuffer *fb, bool keepDisplay);
+    static void releaseThreadCall(thread_call_t &call);
     IOReturn ddcTransfer(unsigned op, unsigned addr7, unsigned char *data, unsigned len);
     IOReturn ddcPowerGated(void *on, void *, void *, void *);
     void ddcSetPowered(bool on);
@@ -1890,6 +1992,15 @@ void NVRMNVDAFramebuffer::takeEdid(const NvU8 *src, NvU32 size)
 {
     fEdidSize = (NvU16)(size > sizeof fEdid ? sizeof fEdid : size);
     nvu_copy(fEdid, src, fEdidSize);
+    char name[14];
+    if (nvrm_edid_product_name(fEdid, fEdidSize, &name))
+        setProperty("NVRMDisplayProductName", name);
+    else
+        removeProperty("NVRMDisplayProductName");
+    const bool fastBrightness = fIndex < (unsigned)gNDpy &&
+        nvrm_external_display_control::fastBrightnessRead(fEdid, fEdidSize, gDpy[fIndex].hdaConnectorType);
+    const UInt32 generation = fastBrightness ? __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED) : 0;
+    __atomic_store_n(&fFastBrightnessReadGeneration, generation, __ATOMIC_RELEASE);
     nvrmEdidPanelSizeMm(fEdid, fEdidSize, &fEdidMmW, &fEdidMmH);
     if (!nvrmEdidVerticalRange(fEdid, fEdidSize, &fVrrMinHz, &fVrrMaxHz)) fVrrMinHz = fVrrMaxHz = 0;
     fHdrCapable = nvrmEdidHdrPq(fEdid, fEdidSize, &fHdrMaxLumCode);
@@ -2035,8 +2146,11 @@ void NVRMNVDAFramebuffer::hotplugFire(thread_call_param_t, thread_call_param_t)
                 if (!dd->connected) {
                     if (!fb->fDpyLost) {
                         FBLOG("hot-plug: display 0x%x went away (fb %u)", handles[i], fb->fIndex);
+                        fb->bumpDdcSinkGeneration();
+                        NVRMNVDAFramebuffer::invalidateExternalControls(fb, false);
                         fb->fDpyLost = true;
                         fb->fEdidSize = 0;
+                        fb->removeProperty("NVRMDisplayProductName");
                         fb->clearDisplayAudioProperties();
                         if (nnotify < sizeof notify / sizeof notify[0]) { fb->retain(); notify[nnotify++] = fb; }
                     }
@@ -2044,12 +2158,19 @@ void NVRMNVDAFramebuffer::hotplugFire(thread_call_param_t, thread_call_param_t)
                     if (fb->fDpyLost && kdpy >= 0) {
                         const struct nvrm_dpy_rec *r = &gDpy[kdpy];
                         fb->takeEdid(r->edid, r->edidSize);
-                        fb->fDpyLost = false;
+                        {
+                            NVRMDisplayGate sink(fb->fDdcSinkLock);
+                            fb->fDpyLost = false;
+                        }
                         fb->fRelightAudioValid = dd->edid.bufferSize >= 128;
                         fb->fBlackLutDeadline = 0;
                         clock_interval_to_deadline(15000, kMillisecondScale, &fb->fBlackLutDeadline);
                     }
-                    if (swapped) fb->fEdidSwapped = true;
+                    if (swapped) {
+                        fb->bumpDdcSinkGeneration();
+                        NVRMNVDAFramebuffer::invalidateExternalControls(fb, true);
+                        fb->fEdidSwapped = true;
+                    }
                     if (nrelight < sizeof relight / sizeof relight[0]) {
                         fb->retain(); relight[nrelight++] = fb;
                     }
@@ -2083,8 +2204,11 @@ void NVRMNVDAFramebuffer::hotplugFire(thread_call_param_t, thread_call_param_t)
             if (!fb || fb->fDisplay != gDpy[k].handle || fb->fDpyLost) continue;
             FBLOG("hot-plug: known display 0x%x omitted from NVKMS list and confirmed disconnected (fb %u)",
                   gDpy[k].handle, fb->fIndex);
+            fb->bumpDdcSinkGeneration();
+            NVRMNVDAFramebuffer::invalidateExternalControls(fb, false);
             fb->fDpyLost = true;
             fb->fEdidSize = 0;
+            fb->removeProperty("NVRMDisplayProductName");
             fb->clearDisplayAudioProperties();
             if (nnotify < sizeof notify / sizeof notify[0]) { fb->retain(); notify[nnotify++] = fb; }
         }
@@ -2104,8 +2228,11 @@ void NVRMNVDAFramebuffer::hotplugFire(thread_call_param_t, thread_call_param_t)
               fb->fDisplay, fb->fIndex, fb->fHead, (unsigned)ok, fb->fReflipRc);
         if (!OSAddAtomic(0, &fb->fStopping) && !fb->fDpyLost) {
             const bool swapped = fb->fEdidSwapped;
-            fb->fEdidSwapped = false;
-            if (swapped) fb->adoptSwappedDisplay();
+            if (swapped) {
+                fb->adoptSwappedDisplay();
+                NVRMDisplayGate sink(fb->fDdcSinkLock);
+                fb->fEdidSwapped = false;
+            }
             else if (fb->fRelightAudioValid) fb->publishDisplayAudioProperties();
             else {
                 fb->clearDisplayAudioProperties();
@@ -3191,6 +3318,8 @@ bool NVRMNVDAFramebuffer::start(IOService *provider)
     }
     fFlipCacheLock = IOSimpleLockAlloc();
     if (!fFlipCacheLock) return false;
+    fDdcSinkLock = IORecursiveLockAlloc();
+    if (!fDdcSinkLock) return false;
     struct NVRMDisplayPointers displayPtrs = {};
     displayPtrs.version = NVRM_DISPLAY_PTRS_ABI_VERSION;
     {
@@ -3290,8 +3419,45 @@ bool NVRMNVDAFramebuffer::start(IOService *provider)
             if (gHdrOn || gTenBit) FBLOG("%s%s", gTenBit ? "10-bit scanout on mode changes (nvfb10bit=1) " : "", gHdrOn ? "HDR10 advertised for PQ displays (nvfbhdr=1)" : "");
             if (gColorBpc || gColorFormat != 3 || gColorRange || gVibrance)
                 FBLOG("colour controls: bpc %d format %d range %d vibrance %d", gColorBpc, gColorFormat, gColorRange, gVibrance); } }
-    publishDdcBus();                     // before super::start() too: IOFramebuffer::open creates the I2C interface from it
+    publishDdcBus();                     // before super::start(): IOFramebuffer::open creates the I2C interface from it
+    if (fDdcOn) {
+        fExternalControlLock = IOLockAlloc();
+        if (fExternalControlLock) {
+            publishExternalDisplayControls();
+        } else {
+            fDdcObstructed = true;
+        }
+    }
     if (!super::start(provider)) {
+        if (fExternalControlLock) {
+            IOLockLock(fExternalControlLock);
+            NVRMExternalDisplayControls *controls = fExternalControls;
+            if (controls) {
+                controls->retain();
+                fExternalControls = nullptr;
+            }
+            IOLockUnlock(fExternalControlLock);
+            if (controls) {
+                controls->close();
+                (void)controls->drain();
+                controls->cancelProbe();
+                controls->detach(this);
+                controls->release();
+            }
+        }
+        if (fExternalControlLock) { IOLockFree(fExternalControlLock); fExternalControlLock = nullptr; }
+        fDdcObstructed = true;
+        releaseThreadCall(fExternalControlCall);
+        releaseThreadCall(fExternalProbeCall);
+        if (fExternalControlGate) {
+            if (IOWorkLoop *loop = getWorkLoop())
+                loop->removeEventSource(fExternalControlGate);
+            OSSafeReleaseNULL(fExternalControlGate);
+        }
+        if (fDdcSinkLock) {
+            IORecursiveLockLock(fDdcSinkLock);
+            IORecursiveLockUnlock(fDdcSinkLock);
+        }
         NVRMDisplayGate gate; if (gate.valid() && fOwnsHead) { gHeadsTaken &= ~(1u << fHead); fOwnsHead = false; }
         FBLOG("super::start failed after kapiInit succeeded"); return false;
     }
@@ -3350,6 +3516,7 @@ void NVRMNVDAFramebuffer::scheduleCall(thread_call_t call, uint64_t deadline)
 }
 void NVRMNVDAFramebuffer::stop(IOService *provider)
 {
+    fDdcObstructed = true;
     if (fAudioReady) { fAudioReady->remove(); fAudioReady = nullptr; }
     if (fCodecReady) { fCodecReady->remove(); fCodecReady = nullptr; }
     if (fFlipCacheLock) {
@@ -3368,7 +3535,8 @@ void NVRMNVDAFramebuffer::stop(IOService *provider)
         if (sl) IORecursiveLockUnlock(sl);
         if (mine) release();
     }
-    thread_call_t *calls[] = {&fHwVblCall, &fReflip, &fGpuWake, &fBars, &fVblTimer, &fSampler, &fHeadProbe, &fCursorCall, &fConnectNotify, &fAudioCall};
+    thread_call_t *calls[] = {&fHwVblCall, &fReflip, &fGpuWake, &fBars, &fVblTimer, &fSampler, &fHeadProbe, &fCursorCall,
+                              &fConnectNotify, &fAudioCall, &fExternalControlCall, &fExternalProbeCall};
     for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; ++i) {
         thread_call_t call = *calls[i];
         if (!call) continue;
@@ -3383,6 +3551,33 @@ void NVRMNVDAFramebuffer::stop(IOService *provider)
     // after the unregister above. The timer is drained now, so a callback registered that way is removed here.
     if (fHwVblCb && fKms && fDev) {
         fKms->unregisterVblankIntrCallback(fDev, fHead, fHwVblCb); fHwVblCb = nullptr;
+    }
+    if (fExternalControlLock) {
+        IOLockLock(fExternalControlLock);
+        NVRMExternalDisplayControls *controls = fExternalControls;
+        if (controls) {
+            controls->retain();
+            fExternalControls = nullptr;
+        }
+        IOLockUnlock(fExternalControlLock);
+        if (controls) {
+            controls->close();
+            if (!controls->drain())
+                FBLOG("fb%u: external display handler drain waited %u ms", fIndex,
+                      nvrm_external_display_control::kDrainTimeoutMs);
+            controls->cancelProbe();
+            controls->detach(this);
+            controls->release();
+        }
+    }
+    if (fDdcSinkLock) {
+        IORecursiveLockLock(fDdcSinkLock);
+        IORecursiveLockUnlock(fDdcSinkLock);
+    }
+    if (fExternalControlGate) {
+        if (IOWorkLoop *loop = getWorkLoop())
+            loop->removeEventSource(fExternalControlGate);
+        OSSafeReleaseNULL(fExternalControlGate);
     }
     if (fBacklight) { nvrmBacklightClearGlobal(fBacklight); fBacklight->detach(this); OSSafeReleaseNULL(fBacklight); }
     if (fGamma) { IOFree(fGamma, sizeof *fGamma); fGamma = nullptr; fGammaOn = false; }
@@ -3459,6 +3654,8 @@ void NVRMNVDAFramebuffer::free()
 {
     if (fFlipCacheLock) { IOSimpleLockFree(fFlipCacheLock); fFlipCacheLock = nullptr; }
     if (fCurStateLock) { IOSimpleLockFree(fCurStateLock); fCurStateLock = nullptr; }
+    if (fExternalControlLock) { IOLockFree(fExternalControlLock); fExternalControlLock = nullptr; }
+    if (fDdcSinkLock) { IORecursiveLockFree(fDdcSinkLock); fDdcSinkLock = nullptr; }
     fConsKva = nullptr; OSSafeReleaseNULL(fConsMap); OSSafeReleaseNULL(fConsMem);
     OSSafeReleaseNULL(fPxMap);
     super::free();
@@ -3524,6 +3721,19 @@ IOReturn NVRMNVDAFramebuffer::enableController()
 {
     FBLOG("enableController");
     if (fProxy) return kIOReturnSuccess;
+    if (fExternalControlLock && !fExternalControlGate) {
+        if (IOWorkLoop *loop = getWorkLoop()) {
+            IOCommandGate *gate = IOCommandGate::commandGate(this);
+            if (gate && loop->addEventSource(gate) == kIOReturnSuccess) {
+                fExternalControlGate = gate;
+                // A display may have called setDisplay before this work-loop gate
+                // existed. Retry only when that call left a display waiting.
+                scheduleExternalProbeIfWaiting();
+            } else {
+                OSSafeReleaseNULL(gate);
+            }
+        }
+    }
     fEnableAbs = mach_absolute_time();
     const bool ok = applyMode();
     // A failed boot mode set must not fail the open. IOFramebuffer::open() marks a framebuffer whose enableController
@@ -5593,12 +5803,14 @@ void NVRMNVDAFramebuffer::publishDdcBus()
     fDdcOn = false;
     if (fInternal || !PE_parse_boot_argn("nvrmfbddc", &on, sizeof on) || !on) return;
     OSArray *buses = OSArray::withCapacity(1);
-    OSDictionary *bus = OSDictionary::withCapacity(3);
+    OSDictionary *bus = OSDictionary::withCapacity(4);
+    OSNumber *id = OSNumber::withNumber((UInt64)0, 32);
     OSNumber *type = OSNumber::withNumber((UInt64)kIOI2CBusTypeI2C, 32);
     OSNumber *tx = OSNumber::withNumber((UInt64)((1u << kIOI2CNoTransactionType) | (1u << kIOI2CSimpleTransactionType) |
                                                  (1u << kIOI2CDDCciReplyTransactionType)), 32);
     OSNumber *flags = OSNumber::withNumber((UInt64)0, 32);
-    if (buses && bus && type && tx && flags) {
+    if (buses && bus && id && type && tx && flags) {
+        bus->setObject(kIOI2CInterfaceIDKey, id);
         bus->setObject(kIOI2CBusTypeKey, type); bus->setObject(kIOI2CTransactionTypesKey, tx);
         bus->setObject(kIOI2CSupportedCommFlagsKey, flags);
         buses->setObject(bus);
@@ -5606,17 +5818,20 @@ void NVRMNVDAFramebuffer::publishDdcBus()
         fDdcOn = true;
         FBLOG("fb%u: DDC/CI bus published (nvrmfbddc=1)", fIndex);
     }
-    OSSafeReleaseNULL(flags); OSSafeReleaseNULL(tx); OSSafeReleaseNULL(type); OSSafeReleaseNULL(bus); OSSafeReleaseNULL(buses);
+    OSSafeReleaseNULL(flags); OSSafeReleaseNULL(tx); OSSafeReleaseNULL(type); OSSafeReleaseNULL(id);
+    OSSafeReleaseNULL(bus); OSSafeReleaseNULL(buses);
+}
+IOReturn NVRMNVDAFramebuffer::ddcPowerGated(void *on, void *, void *, void *)
+{
+    NVRMDisplayGate sink(fDdcSinkLock);
+    pendingPowerState = on ? 1 : 0;
+    __atomic_store_n(&fDdcPowered, on != nullptr, __ATOMIC_RELEASE);
+    return kIOReturnSuccess;
 }
 // IOFramebufferI2CInterface::startIO refuses a request while !isPowered() (pendingPowerState == 0). This class replaces
 // setPowerState, which is what sets it in the family, so it stayed 0 and every request was answered "offline" before it
 // reached doI2CRequest. Set it from the framebuffer's own gate: 1 = on, 0 = off, never 2 (restoreFramebuffer's branch),
 // and pendingPowerChange is left alone so no power work starts.
-IOReturn NVRMNVDAFramebuffer::ddcPowerGated(void *on, void *, void *, void *)
-{
-    pendingPowerState = on ? 1 : 0;
-    return kIOReturnSuccess;
-}
 void NVRMNVDAFramebuffer::ddcSetPowered(bool on)
 {
     if (!fDdcOn) return;
@@ -5650,9 +5865,16 @@ IOReturn NVRMNVDAFramebuffer::doI2CRequest(UInt32 bus, struct IOI2CBusTiming *, 
 {
     if (!rq) return kIOReturnBadArgument;
     IOReturn res = kIOReturnSuccess;
-    if (!fDdcOn || bus != 0 || fDpyLost || !fKms) res = kIOReturnUnsupported;
+    if (!fDdcOn || fDdcObstructed || bus != 0 || fDpyLost || !fKms) res = kIOReturnUnsupported;
     else if (rq->commFlags & kIOI2CUseSubAddressCommFlag) res = kIOReturnUnsupportedMode;
     else {
+        const UInt32 generation = __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED);
+        NVRMDdcTransaction transaction(&fDdcInFlight);
+        if (!transaction.held()) {
+            rq->result = kIOReturnBusy;
+            if (rq->completion) (*rq->completion)(rq);
+            return kIOReturnBusy;
+        }
         const bool send = rq->sendTransactionType != kIOI2CNoTransactionType && rq->sendBytes;
         const bool reply = rq->replyTransactionType != kIOI2CNoTransactionType && rq->replyBytes;
         const bool simpleSend = rq->sendTransactionType == kIOI2CSimpleTransactionType;
@@ -5671,10 +5893,23 @@ IOReturn NVRMNVDAFramebuffer::doI2CRequest(UInt32 bus, struct IOI2CBusTiming *, 
                 if (send) IOSleep(nvrmDdcReplyDelayMs(ns));
                 unsigned want = rq->replyBytes > kNvrmDdcMax ? kNvrmDdcMax : rq->replyBytes;
                 res = a ? ddcTransfer(kNvrmDdcRead, a, (unsigned char *)(uintptr_t)rq->replyBuffer, want) : kIOReturnBadArgument;
-                if (res == kIOReturnSuccess)
+                if (res == kIOReturnSuccess) {
                     rq->replyBytes = rq->replyTransactionType == kIOI2CDDCciReplyTransactionType
                         ? nvrmDdcReplyLength((const unsigned char *)(uintptr_t)rq->replyBuffer, want) : want;
-                else if (res != kIOReturnBadArgument) res = kIOReturnNoDevice;
+                    if (a == 0x37 && send &&
+                        nvrmVcpGetMessage(kNvrmVcpBrightness,
+                                          (const unsigned char *)(uintptr_t)rq->sendBuffer,
+                                          rq->sendBytes)) {
+                        const bool fast = generation == __atomic_load_n(&fFastBrightnessReadGeneration, __ATOMIC_ACQUIRE) &&
+                            generation == __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED);
+                        const unsigned settleMs = fast ? nvrm_external_display_control::kBrightnessReadSettleMs :
+                                                       nvrm_external_display_control::kOtherReadSettleMs;
+                        UInt64 deadline;
+                        clock_interval_to_deadline(settleMs, kMillisecondScale, &deadline);
+                        if (deadline > fDdcWriteAfter)
+                            fDdcWriteAfter = deadline;
+                    }
+                } else if (res != kIOReturnBadArgument) res = kIOReturnNoDevice;
             }
         }
     }
@@ -5689,6 +5924,605 @@ IOReturn NVRMNVDAFramebuffer::getDDCBlock(IOIndex, UInt32 blockNumber, IOSelect 
     nvu_copy(data, fEdid + (blockNumber - 1) * 128, 128); *length = 128;
     return kIOReturnSuccess;
 }
+
+void NVRMExternalDisplayControls::setFramebuffer(NVRMNVDAFramebuffer *framebuffer)
+{
+    if (!fStateLock)
+        return;
+    IOLockLock(fStateLock);
+    while (!fClosed && nvrm_external_display_control::drainActive(fOperations))
+        IOLockSleep(fStateLock, &fStateLock, THREAD_UNINT);
+    if (fFramebuffer != framebuffer) {
+        OSSafeReleaseNULL(fFramebuffer);
+    }
+    fFramebuffer = framebuffer;
+    if (fFramebuffer)
+        fFramebuffer->retain();
+    IOLockWakeup(fStateLock, &fStateLock, false);
+    IOLockUnlock(fStateLock);
+}
+
+void NVRMExternalDisplayControls::invalidate(bool keepDisplay)
+{
+    if (!fStateLock)
+        return;
+    IOLockLock(fStateLock);
+    fDraining = true;
+    if (!keepDisplay)
+        OSSafeReleaseNULL(fRetryDisplay);
+    OSSafeReleaseNULL(fParameters);
+    fState = {};
+    fDraining = false;
+    IOLockWakeup(fStateLock, &fStateLock, false);
+    IOLockUnlock(fStateLock);
+}
+
+void NVRMExternalDisplayControls::cancelProbe()
+{
+    if (!fStateLock)
+        return;
+    IOLockLock(fStateLock);
+    OSSafeReleaseNULL(fRetryDisplay);
+    fRetriesLeft = 0;
+    IOLockUnlock(fStateLock);
+}
+
+bool NVRMExternalDisplayControls::waitingForProbe()
+{
+    if (!fStateLock)
+        return false;
+    IOLockLock(fStateLock);
+    const bool waiting = !fClosed && !fDraining && fRetryDisplay && fRetriesLeft;
+    IOLockUnlock(fStateLock);
+    return waiting;
+}
+
+void NVRMExternalDisplayControls::close()
+{
+    if (!fStateLock)
+        return;
+    IOLockLock(fStateLock);
+    fClosed = true;
+    fDraining = true;
+    IOLockWakeup(fStateLock, &fStateLock, false);
+    IOLockUnlock(fStateLock);
+}
+
+// The thread calls are cancelled before this runs. Wait for an IODisplay
+// callback that was already admitted, with a bound so teardown cannot hang.
+bool NVRMExternalDisplayControls::drain()
+{
+    if (!fStateLock)
+        return true;
+    uint64_t deadline;
+    clock_interval_to_deadline(nvrm_external_display_control::kDrainTimeoutMs,
+                               kMillisecondScale, &deadline);
+    IOLockLock(fStateLock);
+    fClosed = true;
+    fDraining = true;
+    while (nvrm_external_display_control::drainActive(fOperations)) {
+        if (IOLockSleepDeadline(fStateLock, &fStateLock, deadline, THREAD_UNINT) ==
+            THREAD_TIMED_OUT)
+            break;
+    }
+    const bool drained = !nvrm_external_display_control::drainActive(fOperations);
+    fDraining = false;
+    IOLockWakeup(fStateLock, &fStateLock, false);
+    IOLockUnlock(fStateLock);
+    return drained;
+}
+
+void NVRMExternalDisplayControls::free()
+{
+    if (fStateLock)
+        IOLockLock(fStateLock);
+    fClosed = true;
+    fDraining = true;
+    OSSafeReleaseNULL(fRetryDisplay);
+    OSSafeReleaseNULL(fParameters);
+    OSSafeReleaseNULL(fCapability);
+    OSSafeReleaseNULL(fShownDisplay);
+    OSSafeReleaseNULL(fFramebuffer);
+    if (fStateLock) {
+        IOLockUnlock(fStateLock);
+        IOLockFree(fStateLock);
+        fStateLock = nullptr;
+    }
+    IODisplayParameterHandler::free();
+}
+
+bool NVRMExternalDisplayControls::setDisplay(IODisplay *display)
+{
+    if (!fStateLock)
+        return false;
+    IOLockLock(fStateLock);
+    if (!enterOperation()) {
+        IOLockUnlock(fStateLock);
+        return false;
+    }
+    OSSafeReleaseNULL(fRetryDisplay);
+    OSSafeReleaseNULL(fParameters);
+    if (fCapability && fShownDisplay &&
+        fShownDisplay->getProperty(kIODisplayCapabilityStringKey) == fCapability)
+        fShownDisplay->removeProperty(kIODisplayCapabilityStringKey);
+    OSSafeReleaseNULL(fCapability);
+    OSSafeReleaseNULL(fShownDisplay);
+    fState = {};
+    NVRMNVDAFramebuffer *framebuffer = fFramebuffer;
+    if (framebuffer)
+        framebuffer->retain();
+    bool result = false;
+    bool retry = false;
+    if (display && !OSDynamicCast(IOBacklightDisplay, display) && framebuffer &&
+        !OSAddAtomic(0, &framebuffer->fStopping)) {
+        result = publishParametersLocked(display, nvrm_external_display_control::kProbeFirstReplyMs,
+                                         retry);
+        if (!result && retry) {
+            fRetryDisplay = display;
+            fRetryDisplay->retain();
+            fRetryGeneration = __atomic_load_n(&framebuffer->fDdcSinkGeneration, __ATOMIC_RELAXED);
+            fRetriesLeft = nvrm_external_display_control::kProbeMaxRetries;
+            fRetryDelayMs = nvrm_external_display_control::kProbeFirstDelayMs;
+        }
+    }
+    leaveOperation();
+    IOLockUnlock(fStateLock);
+    bool pending = false;
+    IOLockLock(fStateLock);
+    pending = fRetryDisplay != nullptr;
+    IOLockUnlock(fStateLock);
+    if (pending)
+        framebuffer->scheduleExternalControlProbe(
+            nvrm_external_display_control::kProbeFirstDelayMs);
+    if (framebuffer)
+        framebuffer->release();
+    return result;
+}
+
+void NVRMExternalDisplayControls::retryProbe()
+{
+    if (!fStateLock)
+        return;
+    IOLockLock(fStateLock);
+    if (!enterOperation()) {
+        IOLockUnlock(fStateLock);
+        return;
+    }
+    IODisplay *display = fRetryDisplay;
+    NVRMNVDAFramebuffer *framebuffer = fFramebuffer;
+    if (framebuffer)
+        framebuffer->retain();
+    if (!display || !framebuffer) {
+        if (framebuffer)
+            framebuffer->release();
+        leaveOperation();
+        IOLockUnlock(fStateLock);
+        return;
+    }
+    if (display->isInactive() || !display->getConnection() ||
+        fRetryGeneration != __atomic_load_n(&framebuffer->fDdcSinkGeneration, __ATOMIC_RELAXED)) {
+        OSSafeReleaseNULL(fRetryDisplay);
+        framebuffer->release();
+        leaveOperation();
+        IOLockUnlock(fStateLock);
+        return;
+    }
+    const unsigned replyMs = nvrm_external_display_control::replyWindowMs(true, fRetryDelayMs);
+    display->retain();
+    bool retry = true;
+    const bool published = publishParametersLocked(display, replyMs, retry);
+    const bool sameDisplay = fRetryDisplay == display;
+    const bool stopping = OSAddAtomic(0, &framebuffer->fStopping) != 0;
+    display->release();
+    if (!sameDisplay) {
+        framebuffer->release();
+        leaveOperation();
+        IOLockUnlock(fStateLock);
+        return;
+    }
+    if (stopping) {
+        OSSafeReleaseNULL(fRetryDisplay);
+        fRetriesLeft = 0;
+        framebuffer->release();
+        leaveOperation();
+        IOLockUnlock(fStateLock);
+        return;
+    }
+    if (published) {
+        display = fRetryDisplay;
+        fRetryDisplay = nullptr;
+        framebuffer->release();
+        leaveOperation();
+        IOLockUnlock(fStateLock);
+        display->messageClients(kIOMessageServicePropertyChange);
+        display->release();
+        return;
+    }
+    unsigned delayMs = 0;
+    if (!retry || !fRetriesLeft || !--fRetriesLeft) {
+        OSSafeReleaseNULL(fRetryDisplay);
+        framebuffer->release();
+        leaveOperation();
+        IOLockUnlock(fStateLock);
+        return;
+    }
+    fRetryDelayMs = nvrm_external_display_control::nextProbeDelayMs(fRetryDelayMs);
+    delayMs = fRetryDelayMs;
+    leaveOperation();
+    IOLockUnlock(fStateLock);
+    framebuffer->scheduleExternalControlProbe(delayMs);
+    framebuffer->release();
+}
+
+bool NVRMExternalDisplayControls::publishParametersLocked(IODisplay *display, unsigned replyMs,
+                                                          bool &retry)
+{
+    retry = false;
+    NVRMNVDAFramebuffer *framebuffer = fFramebuffer;
+    if (!display || !framebuffer)
+        return false;
+    OSObject *old = display->copyProperty(gIODisplayParametersKey);
+    OSDictionary *current = OSDynamicCast(OSDictionary, old);
+    OSDictionary *params = current ? OSDictionary::withDictionary(current) :
+                                     OSDictionary::withCapacity(2);
+    OSSafeReleaseNULL(old);
+    if (!params)
+        return false;
+
+    // Brightness is the functional addition of this branch. Leave any
+    // brightness control already provided by Apple or another handler alone.
+    UInt32 brightness = 0, brightnessMaximum = 0, brightnessGeneration = 0;
+    const bool missingBrightness = !params->getObject(gIODisplayBrightnessKey);
+    bool ownsBrightness = false;
+    if (missingBrightness) {
+        const NVRMVcpReply reply = framebuffer->readExternalControl(
+            kNvrmVcpBrightness, brightness, brightnessMaximum, brightnessGeneration, replyMs);
+        if (reply == NVRMVcpReply::valid &&
+            nvrm_external_display_control::valueFits(brightness) &&
+            brightnessMaximum && brightness <= brightnessMaximum &&
+            IODisplay::addParameter(params, gIODisplayBrightnessKey, 0, (SInt32)brightnessMaximum) &&
+            IODisplay::setParameter(params, gIODisplayBrightnessKey, (SInt32)brightness)) {
+            ownsBrightness = true;
+        } else {
+            params->removeObject(gIODisplayBrightnessKey);
+            retry = reply == NVRMVcpReply::retry;
+        }
+    }
+
+    OSData *capability = nullptr;
+    if (ownsBrightness && !display->getProperty(kIODisplayCapabilityStringKey)) {
+        static constexpr char externalModel[] = "model(EDM)";
+        capability = OSData::withBytes(externalModel, sizeof externalModel - 1);
+        if (!capability || !display->setProperty(kIODisplayCapabilityStringKey, capability)) {
+            OSSafeReleaseNULL(capability);
+            params->release();
+            return false;
+        }
+    }
+    if (ownsBrightness && display->setProperty(gIODisplayParametersKey, params)) {
+        OSSafeReleaseNULL(fParameters);
+        fParameters = params;
+        OSSafeReleaseNULL(fCapability);
+        fCapability = capability;
+        fShownDisplay = display;
+        if (fShownDisplay)
+            fShownDisplay->retain();
+        fState.brightness = true;
+        fState.brightnessMaximum = brightnessMaximum;
+        fState.brightnessGeneration = brightnessGeneration;
+        framebuffer->setProperty("NVRMExternalBrightnessMaximum", brightnessMaximum, 32);
+        BLLOG("external brightness: published for %s at %u/%u",
+              display->getName(), brightness, brightnessMaximum);
+        return true;
+    }
+    OSSafeReleaseNULL(capability);
+    params->release();
+    return false;
+}
+
+bool NVRMExternalDisplayControls::doIntegerSet(OSDictionary *params, const OSSymbol *key, UInt32 value)
+{
+    if (!fStateLock)
+        return false;
+    IOLockLock(fStateLock);
+    if (!enterOperation()) {
+        IOLockUnlock(fStateLock);
+        return false;
+    }
+    NVRMNVDAFramebuffer *framebuffer = fFramebuffer;
+    OSDictionary *owned = fParameters;
+    const bool accepted = params && key && owned && framebuffer &&
+        key == gIODisplayBrightnessKey &&
+        (params == owned || params->getObject(key) == owned->getObject(key)) &&
+        nvrmExternalControlAccepts(fState, kNvrmVcpBrightness, value, fState.brightnessGeneration);
+    const UInt32 generation = fState.brightnessGeneration;
+    const bool queued = accepted &&
+        framebuffer->queueExternalControl(kNvrmVcpBrightness, value, generation);
+    leaveOperation();
+    IOLockUnlock(fStateLock);
+    return queued;
+}
+
+bool NVRMExternalDisplayControls::enterOperation()
+{
+    if (!fStateLock || fDraining || fClosed)
+        return false;
+    ++fOperations;
+    return true;
+}
+
+void NVRMExternalDisplayControls::leaveOperation()
+{
+    if (fOperations)
+        --fOperations;
+    IOLockWakeup(fStateLock, &fStateLock, false);
+}
+
+void NVRMNVDAFramebuffer::bumpDdcSinkGeneration()
+{
+    NVRMDisplayGate sink(fDdcSinkLock);
+    __atomic_add_fetch(&fDdcSinkGeneration, 1u, __ATOMIC_RELAXED);
+}
+
+void NVRMNVDAFramebuffer::invalidateExternalControls(NVRMNVDAFramebuffer *fb, bool keepDisplay)
+{
+    IOLock *lock = fb ? fb->fExternalControlLock : nullptr;
+    if (!fb || !lock)
+        return;
+    IOLockLock(lock);
+    NVRMExternalDisplayControls *controls = fb->fExternalControls;
+    if (controls) controls->retain();
+    IOLockUnlock(lock);
+    if (controls) {
+        controls->invalidate(keepDisplay);
+        controls->release();
+    }
+}
+
+void NVRMNVDAFramebuffer::publishExternalDisplayControls()
+{
+    if (!fDdcSinkLock || !fExternalControlLock)
+        return;
+    // stop() takes the same lock while closing the handler and reclaiming the
+    // framebuffer's thread calls. Anything created here is therefore either
+    // visible to that teardown or published before stop can begin.
+    IOLockLock(fExternalControlLock);
+    if (fDdcObstructed) {
+        IOLockUnlock(fExternalControlLock);
+        return;
+    }
+    NVRMExternalDisplayControls *controls = OSTypeAlloc(NVRMExternalDisplayControls);
+    if (!controls) {
+        IOLockUnlock(fExternalControlLock);
+        return;
+    }
+    if (!controls->init() || !controls->attach(this)) {
+        OSSafeReleaseNULL(controls);
+        IOLockUnlock(fExternalControlLock);
+        return;
+    }
+    thread_call_t writeCall = nvrmfbCall(externalControlWriteFire, this);
+    thread_call_t probeCall = nvrmfbCall(externalControlProbeFire, this);
+    if (!writeCall || !probeCall) {
+        releaseThreadCall(writeCall);
+        releaseThreadCall(probeCall);
+        controls->detach(this);
+        OSSafeReleaseNULL(controls);
+        IOLockUnlock(fExternalControlLock);
+        return;
+    }
+    controls->setFramebuffer(this);
+    fExternalControlCall = writeCall;
+    fExternalProbeCall = probeCall;
+    controls->setName("external-display-controls");
+    controls->registerService(kIOServiceSynchronous);
+    fExternalControls = controls;
+    IOLockUnlock(fExternalControlLock);
+}
+
+void NVRMNVDAFramebuffer::releaseThreadCall(thread_call_t &call)
+{
+    if (!call)
+        return;
+    thread_call_cancel(call);
+    while (!thread_call_free(call)) {
+        thread_call_cancel(call);
+        IOSleep(1);
+    }
+    call = nullptr;
+}
+
+void NVRMNVDAFramebuffer::scheduleExternalControlProbe(unsigned delayMs)
+{
+    if (fDdcObstructed || !fExternalProbeCall)
+        return;
+    uint64_t deadline;
+    clock_interval_to_deadline(delayMs, kMillisecondScale, &deadline);
+    scheduleCall(fExternalProbeCall, deadline);
+}
+
+void NVRMNVDAFramebuffer::scheduleExternalProbeIfWaiting()
+{
+    IOLock *lock = fExternalControlLock;
+    if (!lock) return;
+    IOLockLock(lock);
+    NVRMExternalDisplayControls *controls = fExternalControls;
+    if (controls) controls->retain();
+    IOLockUnlock(lock);
+    if (controls && controls->waitingForProbe())
+        scheduleExternalControlProbe(nvrm_external_display_control::kProbeFirstDelayMs);
+    if (controls) controls->release();
+}
+
+void NVRMNVDAFramebuffer::externalControlProbeFire(thread_call_param_t p0, thread_call_param_t)
+{
+    auto *fb = static_cast<NVRMNVDAFramebuffer *>(p0);
+    NVRMCallReference callReference(fb);
+    if (OSAddAtomic(0, &fb->fStopping) || !fb->fExternalControlGate)
+        return;
+    const IOReturn result = fb->fExternalControlGate->attemptAction(
+        OSMemberFunctionCast(IOCommandGate::Action, fb,
+                             &NVRMNVDAFramebuffer::externalControlProbeGated));
+    if (result == kIOReturnCannotLock)
+        fb->scheduleExternalControlProbe(
+            nvrm_external_display_control::kProbeFirstDelayMs);
+}
+
+IOReturn NVRMNVDAFramebuffer::externalControlProbeGated(void *, void *, void *, void *)
+{
+    if (OSAddAtomic(0, &fStopping))
+        return kIOReturnOffline;
+    IOLock *lock = fExternalControlLock;
+    if (!lock)
+        return kIOReturnOffline;
+    IOLockLock(lock);
+    NVRMExternalDisplayControls *controls = fExternalControls;
+    if (controls) {
+        controls->retain();
+        IOLockUnlock(lock);
+        controls->retryProbe();
+        controls->release();
+    } else {
+        IOLockUnlock(lock);
+    }
+    return kIOReturnSuccess;
+}
+
+NVRMVcpReply NVRMNVDAFramebuffer::readExternalControl(uint8_t code, UInt32 &value,
+                                                      UInt32 &maximum, UInt32 &generation,
+                                                      unsigned delayMs)
+{
+    if (!fExternalControlGate || fDdcObstructed || OSAddAtomic(0, &fStopping))
+        return NVRMVcpReply::retry;
+    generation = __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED);
+    unsigned char query[5] = {};
+    nvrmVcpGet(code, query);
+    unsigned char reply[11] = {};
+    IOI2CRequest request = {};
+    request.sendAddress = 0x6e;
+    request.sendTransactionType = kIOI2CSimpleTransactionType;
+    request.sendBytes = sizeof query;
+    request.sendBuffer = (uintptr_t)query;
+    request.replyAddress = 0x6f;
+    request.replyTransactionType = kIOI2CDDCciReplyTransactionType;
+    request.replyBytes = sizeof reply;
+    request.replyBuffer = (uintptr_t)reply;
+    nanoseconds_to_absolutetime((uint64_t)delayMs * 1000000ull,
+                                &request.minReplyDelay);
+    const IOReturn result = doI2CRequest(0, nullptr, &request);
+    if (result == kIOReturnBusy ||
+        generation != __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED))
+        return NVRMVcpReply::retry;
+    const NVRMVcpReply parsed = nvrmVcpParse(code, reply, request.replyBytes, value, maximum);
+    return result == kIOReturnSuccess ? parsed : NVRMVcpReply::retry;
+}
+
+bool NVRMNVDAFramebuffer::queueExternalControl(uint8_t code, UInt32 value,
+                                               UInt32 generation)
+{
+    if (code != kNvrmVcpBrightness || !fFlipCacheLock || fDdcObstructed ||
+        !nvrm_external_display_control::valueFits(value) ||
+        OSAddAtomic(0, &fStopping) ||
+        generation != __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED))
+        return false;
+    const UInt64 request = nvrm_external_display_control::controlRequest(generation, value);
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(fFlipCacheLock);
+    fBrightnessPendingAt = mach_absolute_time();
+    __atomic_store_n(&fBrightnessPending, request, __ATOMIC_RELEASE);
+    IOSimpleLockUnlockEnableInterrupt(fFlipCacheLock, state);
+    setProperty("NVRMExternalBrightnessRequested", value, 32);
+    if (fExternalControlCall)
+        scheduleCall(fExternalControlCall, 0);
+    return true;
+}
+
+void NVRMNVDAFramebuffer::externalControlWriteFire(thread_call_param_t p0,
+                                                    thread_call_param_t)
+{
+    auto *fb = static_cast<NVRMNVDAFramebuffer *>(p0);
+    NVRMCallReference callReference(fb);
+    if (OSAddAtomic(0, &fb->fStopping) ||
+        !__atomic_load_n(&fb->fBrightnessPending, __ATOMIC_ACQUIRE))
+        return;
+    const IOReturn result = fb->writeExternalControl();
+    if (result == kIOReturnCannotLock) {
+        uint64_t deadline;
+        clock_interval_to_deadline(
+            nvrm_external_display_control::kWriteBusyRetryMs,
+            kMillisecondScale, &deadline);
+        fb->scheduleCall(fb->fExternalControlCall, deadline);
+    }
+}
+
+IOReturn NVRMNVDAFramebuffer::writeExternalControl()
+{
+    if (fDdcObstructed)
+        return kIOReturnOffline;
+    NVRMDdcTransaction transaction(&fDdcInFlight);
+    if (!transaction.held()) {
+        if (!nvrm_external_display_control::writeBusyRetryAllowed(fDdcBusyRetries)) {
+            // A user-space client has held the bus for the bounded window: drop
+            // the pending value instead of retrying forever.
+            IOInterruptState state = IOSimpleLockLockDisableInterrupt(fFlipCacheLock);
+            __atomic_store_n(&fBrightnessPending, 0, __ATOMIC_RELEASE);
+            IOSimpleLockUnlockEnableInterrupt(fFlipCacheLock, state);
+            fDdcBusyRetries = 0;
+            setProperty("NVRMExternalBrightnessWriteStatus", (UInt32)kIOReturnBusy, 32);
+            return kIOReturnOffline;
+        }
+        ++fDdcBusyRetries;
+        return kIOReturnCannotLock;
+    }
+    if (OSAddAtomic(0, &fStopping))
+        return kIOReturnOffline;
+    if (mach_absolute_time() < fDdcWriteAfter) {
+        scheduleCall(fExternalControlCall, fDdcWriteAfter);
+        return kIOReturnSuccess;
+    }
+
+    // Keep sink changes out of the transfer, but never hold the global
+    // display gate across a DDC exchange: a continuous frame stream must not
+    // starve brightness, and this write must not stall another head.
+    NVRMDisplayGate sink(fDdcSinkLock);
+    IOInterruptState state = IOSimpleLockLockDisableInterrupt(fFlipCacheLock);
+    const UInt64 request = __atomic_exchange_n(
+        &fBrightnessPending, 0, __ATOMIC_ACQ_REL);
+    const UInt64 queuedAt = fBrightnessPendingAt;
+    IOSimpleLockUnlockEnableInterrupt(fFlipCacheLock, state);
+    const UInt32 busyRetries = fDdcBusyRetries;
+    fDdcBusyRetries = 0;
+    if (!sink.valid() || !request || OSAddAtomic(0, &fStopping) ||
+        !nvrm_external_display_control::currentRequest(
+            request, __atomic_load_n(&fDdcSinkGeneration, __ATOMIC_RELAXED)) ||
+        fDpyLost || fEdidSwapped || !__atomic_load_n(&fDdcPowered, __ATOMIC_ACQUIRE) ||
+        !rmGpuReady())
+        return kIOReturnOffline;
+
+    const UInt32 value = nvrm_external_display_control::requestedValue(request);
+    unsigned char message[7];
+    nvrmVcpSet(kNvrmVcpBrightness, (uint16_t)value, message);
+    const UInt64 started = mach_absolute_time();
+    const IOReturn result = ddcTransfer(kNvrmDdcWrite, 0x37, message, sizeof message);
+    const UInt64 finished = mach_absolute_time();
+    UInt64 queueNs = 0, transferNs = 0, settleNs = 0;
+    absolutetime_to_nanoseconds(started - queuedAt, &queueNs);
+    absolutetime_to_nanoseconds(finished - started, &transferNs);
+    if (fDdcWriteAfter > queuedAt)
+        absolutetime_to_nanoseconds(fDdcWriteAfter - queuedAt, &settleNs);
+    UInt32 timing[] = {
+        (UInt32)(queueNs / 1000), (UInt32)(transferNs / 1000),
+        (UInt32)(settleNs / 1000), busyRetries, 0
+    };
+    setProperty("NVRMExternalBrightnessWriteTiming", timing, sizeof timing);
+    setProperty("NVRMExternalBrightnessWriteStatus", (UInt32)result, 32);
+    if (result == kIOReturnSuccess)
+        setProperty("NVRMExternalBrightnessWritten", value, 32);
+    clock_interval_to_deadline(
+        nvrm_external_display_control::kWriteSettleMs,
+        kMillisecondScale, &fDdcWriteAfter);
+    return result;
+}
+
 IOReturn NVRMNVDAFramebuffer::registerForInterruptType(IOSelect type, IOFBInterruptProc proc, OSObject *target, void *ref, void **interruptRef)
 {
     char t[5] = { (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type, 0 };

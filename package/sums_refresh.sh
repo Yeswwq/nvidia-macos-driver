@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # sums_refresh.sh <pkgroot> <path in the package>...: replace the SHA256SUMS lines of the named files with their current
 # hashes (written as ./<path>, the form stage_nmsmn.sh writes). Staging scripts call it so a file they add is listed, which
 # sums_complete.sh and install.sh require. Does nothing when the tree has no SHA256SUMS yet (finish_package.sh writes it).

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # hybrid_switch.sh and hybrid_verify.sh, on the host, against stub nvram and saved logs.
 #   bash test_hybrid_scripts.sh      -> 0 failed
 cd "$(dirname "$0")" || exit 1

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_xlate_release.sh <git-rev> <out-dir>: the release shader translator (libnvmtl_translate.dylib, x86_64) from
 # translator/ at <git-rev>, cross-built on the build Mac (ssh host $NULLMOTH_BUILD_HOST) and copied back to <out-dir>.
 # Source paths are remapped so the dylib names no build machine path; the build stops if one is left.

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # kxld_pull_sys.sh: for each release, fetch Apple's recovery image, copy out (read-only attach) the kernel, the
 # kernel-interface kexts (System.kext) and the families our kexts link against into $K/sys/<release>/, then delete
 # the image. Everything the link test reads then comes from one build of the release.

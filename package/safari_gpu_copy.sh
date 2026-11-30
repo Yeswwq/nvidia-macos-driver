@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # safari_gpu_copy.sh install|remove|status [<bundle>]
 #
 # Safari's graphics process (com.apple.WebKit.GPU) cannot map /Library/GPUBundles/NVMTLDriver.bundle: its sandbox answers

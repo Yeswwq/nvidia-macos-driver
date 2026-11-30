@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage_vulkan_loader.sh <pkgroot> <loader out dir from build/build_vulkan_loader.sh>: put the Khronos Vulkan loader, its licence
 # and the opt-in script into a package tree. Nothing installs it by default; the user runs
 #   sudo bash vulkan-for-apps.sh --install --with-loader Library/NullMoth/vulkan/libvulkan.1.dylib

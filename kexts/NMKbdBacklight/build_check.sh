@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_check.sh <scratch dir>: fetches Lilu and VirtualSMC (BSD-3-Clause) and Apple's kernel headers (MacKernelSDK) into the
 # scratch folder, and compiles NMKbdBacklight.cpp against them for x86_64. Compile only: it proves the plugin matches the real
 # SDK headers, with no warnings. Nothing is installed and nothing is loaded.

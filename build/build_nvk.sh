@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Build NVK (Mesa Vulkan driver for NVIDIA + the NAK compiler) for x86_64 macOS from pristine Mesa plus the patches in nvk/.
 #
 # usage: build_nvk.sh <mesa git dir> <open-gpu-kernel-modules 610.57.04 tree> <out dir> [2.9|2.8]
@@ -52,8 +54,8 @@ case $REL in
   *) echo "STOP: release must be 3.1, 3.0, 2.9 or 2.8"; exit 2 ;;
 esac
 
-# NVK_EXTRA_PATCHES="nvk-upstream-nak" appends patch files from nvk/ to the chain (upstream NAK/NVK fixes newer than
-# MESA_BASE; off by default until measured on the target card).
+# NVK_EXTRA_PATCHES="nvk-upstream-nak" appends source patches from nvk/ (or a pinned file from nvk/SOURCE) to the chain;
+# off by default until measured on the target card.
 CHAIN="$CHAIN ${NVK_EXTRA_PATCHES:-}"
 
 git -C "$MESA_GIT" cat-file -e "$BASE^{commit}" || { echo "STOP: $MESA_GIT has no commit $BASE"; exit 2; }
@@ -68,7 +70,25 @@ patch -p1 -s --no-backup-if-mismatch -d "$OUT/ogkm" < "$NVK/ogkm-nvos-620.patch"
 
 for p in $CHAIN; do
   f=$NVK/$p.patch; [ "$p" = "@FIXES" ] && f=$FIXES
-  patch -p1 -s --no-backup-if-mismatch -d "$S" < "$f" || { echo "STOP: $f does not apply"; exit 3; }
+  if [ ! -f "$f" ]; then
+    origin="$NVK/${p%.source}.patch"; hashfile="$NVK/${p%.source}.sha256"
+    if [[ "$p" != *.source ]] && [ -f "$origin" ] && [ -f "$hashfile" ]; then
+      f=$origin
+    else
+      src=$(sed -n '1p' "$NVK/SOURCE"); rev=$(sed -n '2p' "$NVK/SOURCE")
+      [ -n "$src" ] && [ -n "$rev" ] || { echo "STOP: $NVK/SOURCE must name the source and revision"; exit 3; }
+      x=$(mktemp "${TMPDIR:-/tmp}/nvk-perf-source.XXXXXX") || exit 3
+      trap 'mv "$x" "$HOME/.Trash/$(basename "$x")" 2>/dev/null || true' EXIT
+      url=${NM_SOURCE_BASE:-$src/raw}/${rev}/patches/$p.patch
+      curl -L --fail --silent --show-error "$url" -o "$x" || { echo "STOP: cannot download $p from $src@$rev"; exit 3; }
+      raw=$(shasum -a 256 "$x" | cut -d' ' -f1)
+      expected=$(sed -n '1p' "$NVK/${p%.source}.sha256")
+      [ -n "$expected" ] && [ "$raw" = "$expected" ] || {
+        echo "STOP: $p source patch does not match its recorded pinned hash"; exit 3; }
+      f=$x
+    fi
+  fi
+  patch -p1 -s --no-backup-if-mismatch -d "$S" < "$f" || { echo "STOP: ${p} does not apply"; exit 3; }
   echo "applied $(basename "$f")"
 done
 # the shared layout headers of the hardware ray-traversal part live in nvk/hwrt (the host tests include them too)

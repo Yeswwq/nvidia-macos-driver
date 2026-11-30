@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build.sh <Lilu DEBUG kext> <VirtualSMC source> <MacKernelSDK> <out dir>  ->  <out>/NMKbdBacklight.kext
 # The keyboard backlight plugin, x86_64, linked the way VirtualSMC's own sensor plugins are: against the Lilu SDK the DEBUG
 # kext carries (Contents/Resources), VirtualSMC's SDK headers and acidanthera's MacKernelSDK (all BSD-3-Clause). A plugin

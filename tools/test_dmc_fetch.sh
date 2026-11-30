@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # package/dmc_fetch.sh against local files (no network): pins, refusal of a changed file, reuse of an earlier install.
 #   bash test_dmc_fetch.sh      -> 0 failed
 cd "$(dirname "$0")/.." || exit 1

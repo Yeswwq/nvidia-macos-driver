@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Host test for package/vulkan-for-apps.sh in a scratch prefix. Every arm is a sentence; exit 0 only when all hold.
 S=$(cd "$(dirname "$0")/.." && pwd)/package/vulkan-for-apps.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

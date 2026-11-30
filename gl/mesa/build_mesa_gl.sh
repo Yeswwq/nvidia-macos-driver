@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_mesa_gl.sh <patched mesa tree> <deployment target> <out dir>
 # Builds the static libraries the engine links: Mesa's GL API layer and state tracker, the gallium helpers, zink
 # (GL on Vulkan, the product path), and softpipe with the null window system (Mesa's CPU rasteriser: the software

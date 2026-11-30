@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage_options.sh: write the install-time options into AUDIT/stage/<release>/options/. Text, patch files and one ready
 # property list per option; nothing is applied anywhere.
 set -u

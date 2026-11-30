@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # check_package.sh <pkgroot>: the last step of a package build. Fails (exit 1) if the tree lacks the video codec library, if
 # it is not signed, if SHA256SUMS does not carry a line that matches it, if the Ryzen power parts (stage_nmsmn.sh) are missing or
 # unlisted, or if any regular file in the tree is not listed in SHA256SUMS.

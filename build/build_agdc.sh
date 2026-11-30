@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_agdc.sh [src dir] [out dir]: NVRMAGDC.kext (macOS 15 and later, x86_64) from kexts/NVRMAGDC of this tree into
 # <out>/NVRMAGDC.kext. With no arguments it builds this tree's source into build-out/agdc.
 set -u

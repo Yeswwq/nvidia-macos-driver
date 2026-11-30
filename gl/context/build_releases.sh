@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_releases.sh <audit base> <out dir> [release ...]
 # Runs build_context.sh for each release with that release's own OpenGL headers (so the table has that release's
 # layout), the Mesa build of the right floor, that release's measured entry lists and that release's libraries.

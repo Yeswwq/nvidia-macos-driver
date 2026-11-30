@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Builds NMIntelFB, the framebuffer that adopts the mode the firmware already lit on an Intel laptop panel.
 # Flags are the discrete framebuffer's, minus the NVIDIA resource-manager includes, which this file does not use.
 # Both personalities are built: the real one, and the virtual test build whose panel is attached on demand

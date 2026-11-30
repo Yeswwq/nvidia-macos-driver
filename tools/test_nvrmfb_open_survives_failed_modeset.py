@@ -36,13 +36,26 @@ typedef int IOReturn;
 static const IOReturn kIOReturnSuccess = 0, kIOReturnError = (IOReturn)0xe00002bc;
 #define FBLOG(...) (printf(__VA_ARGS__), printf("\n"))
 #define FBLOGV(...) (printf(__VA_ARGS__), printf("\n"))
+#define OSSafeReleaseNULL(value) do { delete value; value = nullptr; } while (0)
 static unsigned long long mach_absolute_time() { return 1; }
+namespace nvrm_external_display_control { constexpr unsigned kProbeFirstDelayMs = 350; }
+struct IOCommandGate {
+    static IOCommandGate *commandGate(void *) { return new IOCommandGate; }
+};
+struct IOWorkLoop {
+    int addEventSource(IOCommandGate *) { return kIOReturnSuccess; }
+};
 struct NVRMNVDAFramebuffer {
     bool modeOk; unsigned long long fEnableAbs = 0; bool fHotplugBorn = true, fConnectFired = false; unsigned fIndex = 0;
     bool fProxy = false;   // an NVIDIA head, not the proxy for another GPU's panel (which returns before the mode set)
+    bool fExternalControls = false, fExternalControlLock = false;
+    IOCommandGate *fExternalControlGate = nullptr; IOWorkLoop *fWorkLoop = nullptr;
     int notified = 0, audio = 0;
     explicit NVRMNVDAFramebuffer(bool ok) : modeOk(ok) {}
     bool applyMode() { return modeOk; }
+    IOWorkLoop *getWorkLoop() { return fWorkLoop; }
+    void scheduleExternalProbeIfWaiting() {}
+    void scheduleExternalControlProbe(unsigned) {}
     void refreshDisplayAudioProperties() { audio++; }
     void notifyConnectionChanged(int) { notified++; }
     IOReturn enableController();
@@ -74,6 +87,8 @@ arm("a framebuffer whose boot mode set failed still opens (no dead framebuffer, 
 arm("  and says so in the log", "the boot mode set failed -- opening anyway" in out, out)
 arm("  and does not announce a hot-plugged display it never lit", "bad_notified=0" in out and "good_notified=1" in out, out)
 arm("  nor publish its audio properties", "bad_audio=0" in out, out)
+arm("  and retries external brightness only when a display is waiting for the work-loop gate",
+    "scheduleExternalProbeIfWaiting();" in body((ROOT / SRC).read_text()), out)
 
 # the base file can be named directly where the tree has no git history (a build host's copy)
 base_file = os.environ.get("NVRMFB_BASE_SRC")

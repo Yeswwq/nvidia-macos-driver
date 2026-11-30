@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_osver.sh <out-dir>: libnvmtl_osver.dylib from plugin/nvmtl_osver.m. It needs only the macOS SDK, so it builds on
 # any Mac with the command line tools. x86_64, minos 15.0 like the plugin; the install name is the path the package
 # installs it at, which is also the path a relinked game names in its weak load command.

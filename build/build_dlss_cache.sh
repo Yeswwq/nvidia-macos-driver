@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_dlss_cache.sh <out-dir>: builds dlss_cache (x86_64) from dlss/ and puts it, with assertfail_trap.ptx, in
 # <out-dir>/dlss/ (also nm_unzstd, the Zstandard decoder). The release package carries that folder beside install.sh; package/dlss_fetch.sh runs it on the
 # user's Mac after downloading NVIDIA's DLSS files. Build on a Mac with the Xcode command line tools.

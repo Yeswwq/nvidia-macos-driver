@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage_legacy.sh [release...]: assemble the userland set of each release into AUDIT/stage/<release>/. It only builds and
 # copies into that folder: nothing is installed, loaded or run.
 # Needs, under AUDIT: tree-fix/ (the driver tree), nvkfix2-<floor>/, userland/loader-<floor>/, userland/xlate-10.12/,

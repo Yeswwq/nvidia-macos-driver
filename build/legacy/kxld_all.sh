@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # kxld_all.sh [release ...]: link test of our kexts with each release's own kext linker (10.6 to 10.15; from 11 on
 # the kernel no longer links kexts itself). Reads out/<release>/ and, where staged, the OpenGL accelerator kext.
 B=${B:?audit folder}; K=$B/kxld; mkdir -p "$K/results"

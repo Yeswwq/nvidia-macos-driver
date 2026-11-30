@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # nm-dmc-load.sh [--dest DIR]
 #
 # Root helper for the hybrid-laptop panel driver: finds out which Intel display firmware file this GPU needs

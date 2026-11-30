@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # userland_floors.sh: test builds of the userland pieces other than the plugin and NVK at each macOS floor.
 # Environment: AUDIT (audit folder holding tree/ = a copy of the driver tree), RUST_BIN (folder with cargo and rustc),
 # CARGO_HOME, NVENC_HDR (headers folder of the codec library build), TOOLPATH (cmake, ninja). Nothing is installed.

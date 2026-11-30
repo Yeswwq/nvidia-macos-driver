@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # boost_daemon.sh install|remove|status|set on|off [<pkgroot>]
 #
 # The opt-in GPU boost daemon (tools/nvmtl-boost): one resource-manager client that holds the system-wide "boost to maximum"

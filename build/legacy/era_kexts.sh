@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # era_kexts.sh <era MMmm> <min version> <Kernel.framework Headers of that release> <out dir>
 # Test build of NVRM, NVRMFB and NVRMAGDC objects for an older macOS: the era's own kernel headers, the current
 # graphics types header ahead of them, and kexts/compat/nm_era.h force-included. Objects and logs only.

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build.sh <patched Mesa tree> <out>: builds nvmtl-boost (x86_64, macOS 15) against NVK's RM layer (nvRmApi.c, nvrm_xnu.c)
 # and NVIDIA's open-gpu-kernel-modules headers that tree links to (src/nouveau/vulkan/nvkmd/nvrm/open-gpu-kernel-modules).
 set -euo pipefail

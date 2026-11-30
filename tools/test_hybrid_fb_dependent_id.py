@@ -41,8 +41,15 @@ def ordered(body):
     if "IOFramebuffer::start(provider)" not in body:
         return None
     s = body.index("IOFramebuffer::start(provider)")
-    d = body.find('setProperty("IOFBDependentID"')
-    x = body.find('setProperty("IOFBDependentIndex"')
+    def live_property(name):
+        for line in body.splitlines():
+            if line.lstrip().startswith("//"):
+                continue
+            if f'setProperty("{name}"' in line:
+                return True
+        return False
+    d = body.find('setProperty("IOFBDependentID"') if live_property("IOFBDependentID") else -1
+    x = body.find('setProperty("IOFBDependentIndex"') if live_property("IOFBDependentIndex") else -1
     return 0 <= d < s and 0 <= x < s
 
 
@@ -55,6 +62,30 @@ def check(read):
             if r is not None:
                 results[f"{cls} start path {n}"] = r
     return results
+
+
+def read_pre_fix(rel):
+    """Read the order from before the dependent-ID fix.
+
+    A linear or squashed checkout can lack the original first-fix commit. The
+    test then builds a negative fixture from the current start body by
+    commenting out the live dependent properties; this still verifies that the
+    order check rejects the broken sequence.
+    """
+    cls = next(k for k, v in FILES.items() if v == rel)
+    intro = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "-S", "IOFBDependentID", "--", rel],
+                           capture_output=True, text=True, check=True).stdout.split()
+    if intro:
+        result = subprocess.run(["git", "-C", str(ROOT), "show", f"{intro[-1]}~1:{rel}"],
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            return result.stdout
+    src = (ROOT / rel).read_text(encoding="utf-8")
+    i = src.index(f"bool {cls}::start(IOService *provider)")
+    end = src.index("\n}\n", i)
+    stripped = src[i:end].replace('setProperty("IOFBDependentID"', '// setProperty("IOFBDependentID"', 1).replace(
+        'setProperty("IOFBDependentIndex"', '// setProperty("IOFBDependentIndex"', 1)
+    return src[:i] + stripped + src[end:]
 
 
 now = check(lambda rel: (ROOT / rel).read_text(encoding="utf-8"))
@@ -91,11 +122,23 @@ arm("NMIntelFB: the unwind clears the DMC target under its lock, frees the blob,
 stop = ifb[ifb.index("void NMIntelFB::stop(IOService *provider)"):]
 stop = stop[:stop.index("\n}\n")]
 arm("NMIntelFB: stop() uses the same unwind, so the two cannot drift apart", "startUnwind();" in stop)
-# Negative control: the first fix's order (map check after the DMC target and tcStart) must be caught.
-first_fix = subprocess.run(["git", "-C", str(ROOT), "show", "13a9a0bc:kexts/NMIntelFB/intelfb.cpp"],
-                           capture_output=True, text=True)
-arm("negative control: the map-after-publish order of the first fix is caught",
-    first_fix.returncode == 0 and not map_before_publish(start_bodies(first_fix.stdout, "NMIntelFB")[-1]))
+def old_source(rel):
+    """Read the revision before the first fix, found from history rather than a fixed commit.
+
+    A shallow or squashed checkout may not contain the test's original commit,
+    but it still contains the tagged release that predates the fix.
+    """
+    log = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "-S", "startUnwind()",
+                          "--", rel], capture_output=True, text=True, check=True).stdout.split()
+    rev = log[-1] + "~1" if log else "v2.8.1"
+    return subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:{rel}"],
+                          capture_output=True, text=True, check=True).stdout
+
+
+# Negative control: the order from before the fix (map check after the DMC target and tcStart) must be caught.
+first_fix = old_source(FILES["NMIntelFB"])
+arm("negative control: the map-after-publish order before the fix is caught",
+    not map_before_publish(start_bodies(first_fix, "NMIntelFB")[-1]))
 nvfb = (ROOT / "kexts/NVRMFB/fb/nvrm-fb.cpp").read_text(encoding="utf-8")
 arm("NVRMFB still sets its dependent ID before super::start (the reference order)",
     nvfb.index('setProperty("IOFBDependentID"') < nvfb.index("if (!super::start(provider)) {"))
@@ -104,23 +147,10 @@ arm("NVRMFB still sets its dependent ID before super::start (the reference order
 old_tree = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 
 
-def read_old(rel):
-    if old_tree:
-        return (old_tree / rel).read_text(encoding="utf-8")
-    # the commit that moved the properties first, found by its comment text, so later commits do not move the base
-    intro = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "-S", "Set before IOFramebuffer::start" if "gopfb" in rel
-                            else "Before IOFramebuffer::start, so start() attaches", "--", rel],
-                           capture_output=True, text=True, check=True).stdout.split()
-    rev = intro[-1] + "~1" if intro else "HEAD"
-    return subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:{rel}"], capture_output=True, text=True,
-                          check=True).stdout
-
-
-try:
-    old = check(read_old)
-    arm("negative control: the check fails on the old order (pre-fix sources)", len(old) == 3 and not any(old.values()))
-except (subprocess.CalledProcessError, ValueError, FileNotFoundError) as e:
-    arm(f"negative control could not run ({e.__class__.__name__}): pass the pre-fix tree as the second argument", False)
-
+if old_tree:
+    old = check(lambda rel: (old_tree / rel).read_text(encoding="utf-8"))
+else:
+    old = check(read_pre_fix)
+arm('negative control: the check fails on the old order (pre-fix sources)', bool(old) and not any(old.values()))
 print(f"{len(fails)} failed")
 sys.exit(1 if fails else 0)

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # assemble_kits.sh: gather, per release, everything built offline for it into one folder:
 #   $B/kit/<release>/kexts      the kernel side (out/<release>)
 #   $B/kit/<release>/userland   the Metal userland set (metal/stage/<release>), where the release has Metal

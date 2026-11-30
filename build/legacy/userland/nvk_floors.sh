@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # nvk_floors.sh: test-configure and compile NVK for x86_64 at each macOS floor. Test builds only, nothing is installed.
 # Environment: AUDIT (the audit folder), NVK_TREE (a finished release NVK build folder: mesa/, ogkm/, host/bin),
 # NVK_PATH, PKG_CONFIG_PATH, NVK_SYSROOT as for the release build. FLOORS overrides the list.

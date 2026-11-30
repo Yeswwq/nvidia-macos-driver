@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 set -u
 export PATH=$HOME/nvmtl-build/rebase263/py/bin:$HOME/nvmtl-build/rebase263/bin:$HOME/tools/glslang/bin:$HOME/bin:$HOME/.cargo/bin:$HOME/Library/Python/3.9/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 N=$HOME/nvmtl-build; S=$N/rebase263/mesa; B=$S/build263; L=$N/build.lock; O=$N/rebase263/out

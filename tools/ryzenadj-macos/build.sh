@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build.sh <RyzenAdj checkout> <out dir>: builds RyzenAdj for macOS (x86_64, macOS 15 and later) from an unmodified upstream
 # checkout plus osdep_macos.c. The checkout must be at the pinned tag and commit below; anything else is refused.
 # Only Apple's compiler and SDK are used (no CMake, no libpci). Prints the SHA-256 of the result for ryzenadj.sha256.

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_air_dis.sh <out dir>: builds nvmtl-air-dis (plugin/air_dis.c), the plugin's out-of-process AIR decoder, for x86_64
 # macOS 15 and later, signed ad hoc. package/finish_package.sh puts it into NVMTLDriver.bundle/Contents/MacOS beside
 # air-runtime, where it finds the LLVM library it uses. Run on a Mac with Xcode or the command line tools.

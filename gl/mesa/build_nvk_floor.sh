@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_nvk_floor.sh <patched mesa tree> <floor: 10.6 | 10.7 | 10.11> <out dir> <gl source dir> <10.6 SDK>
 # Builds the Vulkan driver (NVK with its shader compiler) for x86_64 at one deployment floor, with the pieces that
 # make it loadable on the oldest release of that floor linked INTO the driver: the C library calls that release

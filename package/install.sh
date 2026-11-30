@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 set -u
 # runs as root: tools resolve through a fixed PATH, never one the caller exported
 PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
@@ -291,21 +293,25 @@ if [ "$PRIMARY" = 1 ]; then
   codesign --verify --strict "$SELECTOR_SOURCE" || die "primary selector signature invalid; no files changed"
   KEXTS="$KEXTS NVPrimarySelector"
 fi
-# The audio driver. macOS 26 ships no HD Audio driver at all, so on a PC running it nothing binds to the sound
-# controller and there is no output device: 2,866 of 4,078 no-sound reports from 10-27 to 11-02 were macOS 26 with
-# "codecs none attached". NMXAudio is that driver (FreeBSD's HD Audio driver on the BSD-on-xnu layer), and it rides in
-# this package so every install and update gets it. It is installed only where it is needed and cannot collide: macOS 26
-# or later (15 has Apple's own HD Audio driver, and both would match the same controller), and an HD Audio controller
-# (PCI class 0x0403) on the bus. It goes through the same backup, collection build and verification as every kext above.
 AUDIO_NOTE=""
+NMHDA_PRESENT=0
+if [ -d "$HERE/Library/Extensions/NMHDA.kext" ]; then
+  KEXTS="$KEXTS NMHDA"
+  NMHDA_PRESENT=1
+fi
+# The feature branch keeps display audio on AppleHDA/NMHDA. macOS 26 has no
+# Apple HDA driver, so NMXAudio is not installed here: it would take ownership
+# of the same PCI function and replace the AppleHDA engines that NMHDA hooks.
 if [ "$MAJ" -ge 26 ]; then
-  if ! ioreg -r -c IOPCIDevice -l -w0 2>/dev/null | grep -q '"class-code" = <00030400>'; then
-    AUDIO_NOTE="no HD Audio controller on PCI, so the audio driver was not installed"
-  elif [ ! -f "$HERE/Library/Extensions/NMXAudio.kext/Contents/MacOS/NMXAudio" ]; then
-    AUDIO_NOTE="this package carries no audio driver"
-  else
-    KEXTS="$KEXTS NMXAudio"
+  if [ "$NMHDA_PRESENT" = 1 ]; then
+    AUDIO_NOTE="display audio stays on AppleHDA/NMHDA; legacy NMXAudio was not added"
   fi
+  if ioreg -r -c IOPCIDevice -l -w0 2>/dev/null | grep -q '"class-code" = <00030400>'; then
+    AUDIO_NOTE="$AUDIO_NOTE (HD Audio controller found)"
+  fi
+fi
+if [ "$NMHDA_PRESENT" != 1 ]; then
+  AUDIO_NOTE="this payload has no NMHDA.kext; display audio needs a package with NMHDA"
 fi
 # The video codecs (vendor/nvenc) are one library beside the plugin. A package built without it would install and then
 # silently leave Ada without a hardware encoder and Safari on the wrong decoder, so the install stops before it changes anything.
@@ -723,6 +729,9 @@ ok "panel brightness is kept on disk too, for firmware that drops NVRAM writes"
 
 ba=$(nvram boot-args 2>/dev/null | cut -f2-)
 for a in nvfb=1 nvaccel=1; do case " $ba " in *" $a "*) ;; *) echo "   NOTE: boot-args lack '$a' — add it in your OpenCore config.plist (README: Install — by hand), or let the 1401 Mac app set OpenCore up";; esac; done
+if [ "$NMHDA_PRESENT" = 1 ]; then
+  case " $ba " in *" nmhdavol=1 "*) ;; *) echo "   NOTE: boot-args lack 'nmhdavol=1' — add it in OpenCore or let the 1401 Mac app set boot-args; it enables the upstream AppleHDA display-audio volume and mute controls";; esac
+fi
 # WindowServer is a platform binary: with AMFI enforcing it refuses the Metal plugin ("mapping process is a platform
 # binary, but mapped file is not"), reaches the desktop with no Metal device and asserts "Failed to create MetalDevice".
 # Two reports had boot-args with nvfb/nvaccel but neither AMFI argument.

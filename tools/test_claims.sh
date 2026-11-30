@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # test_claims.sh [out dir]: the claim invariant, gated (all arms pass) and ungated (the GCN arm must fail).
 set -u
 H=$(cd "$(dirname "$0")" && pwd); O=${1:-$(mktemp -d)}; CC=${CC:-cc}

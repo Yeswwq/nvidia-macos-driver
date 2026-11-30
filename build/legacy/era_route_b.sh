@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # era_route_b.sh <release>...: build the framebuffer kext variant that also publishes a service of class NVDA (the
 # install-time option "compositor route B" for 10.13 and 10.14), keep it under out-options/<release>/route-B/, then
 # rebuild the release's normal set so out/<release> is the default again.

@@ -55,13 +55,14 @@ arm("the debt starts at zero on every framebuffer", "volatile SInt32 fConnectOwe
 
 
 def old_source():
-    dirty = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", "HEAD", "--", REL]).returncode != 0
-    if dirty:
-        rev = "HEAD"
-    else:
-        log = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "-S", "fConnectOwed", "--", REL],
-                             capture_output=True, text=True, check=True).stdout.split()
+    # A modified working tree must not turn HEAD into the "old" source: HEAD
+    # already contains the fix in this checkout.
+    log = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "-S", "fConnectOwed", "--", REL],
+                         capture_output=True, text=True, check=True).stdout.split()
+    if log:
         rev = log[-1] + "~1"
+    else:
+        rev = "v2.8.1"
     return subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:{REL}"], capture_output=True, text=True,
                           check=True).stdout
 

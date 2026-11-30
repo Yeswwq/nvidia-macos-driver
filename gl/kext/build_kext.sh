@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_kext.sh <audit base (holds sdk/ and kdk/)> <out dir> <repo root (for kexts/compat and build/legacy)>
 # Compiles and links the accelerator against the kernel headers of every release from 10.6 to 10.13 (the era build pattern of
 # build/legacy/era_kexts.sh: the release's own Kernel.framework headers, the compiler's builtin headers after them,

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_kms620.sh: NVIDIA's modeset core compiled for macOS (libnvkms.a) from the work tree build_rm620.sh made, which
 # already carries every patch in kexts/NVRM/patches. Same transform as RM, for macOS 15.0.
 # Usage: build_kms620.sh <work dir> (the one build_rm620.sh filled).

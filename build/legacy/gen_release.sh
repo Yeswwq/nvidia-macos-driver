@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # gen_release.sh <release e.g. 10.13> <era MMmm> [newer release whose names may be borrowed]: read that release's accelerator family (and Apple's vendor drivers
 # for the names of its pure slots) and write the regenerated headers to gen-<era>.
 B=${B:?audit folder}; cd $B; rel=$1; era=$2

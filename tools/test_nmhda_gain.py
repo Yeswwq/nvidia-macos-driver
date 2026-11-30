@@ -108,15 +108,20 @@ def src(path):
 
 
 main_cpp, vol_cpp = src("kexts/NMHDA/nmhda.cpp"), src("kexts/NMHDA/nmhda_volume.cpp")
+install = src("package/install.sh")
 import re
 check("the volume hooks are installed only when nmhdavol=1 is on the boot line",
       "if (nmhdaVolumeRequested()) {" in main_cpp and main_cpp.count("onKextLoadForce(&kAppleHda") == 1
-      and main_cpp.index("if (nmhdaVolumeRequested()) {") < main_cpp.index("onKextLoadForce(&kAppleHda"))
+      and main_cpp.index("if (nmhdaVolumeRequested()) {") < main_cpp.index("onKextLoadForce(&kAppleHda")
+      and "PE_parse_boot_argn(\"nmhdavol\", &v, sizeof v)" in vol_cpp
+      and "return PE_parse_boot_argn(\"nmhdavol\", &v, sizeof v) && v == 1;" in vol_cpp)
 check("the controls are added only after the sample hook is in place",
       "gClipRouted && gVolumeApi.createVolumeControl && gVolumeApi.createMuteControl" in main_cpp)
 check("only a published display sink engine is given controls (matched by class name, not by an object offset)",
       'kEngineClass[] = "AppleHDAEngineOutputDP"' in vol_cpp and "getClassName(), kEngineClass" in vol_cpp)
 check("no private object layout is read or written (no byte offsets into AppleHDA objects)",
       vol_cpp != "" and re.search(r"\+ 0x[0-9a-f]+\)|\[0x[0-9a-f]+", vol_cpp + main_cpp[main_cpp.find("wrapClipOutputSamples"):main_cpp.find("static void pluginStart")]) is None)
+check("the package installs NMHDA and does not fall back to NMXAudio",
+      'KEXTS="$KEXTS NMHDA"' in install and 'KEXTS="$KEXTS NMXAudio"' not in install)
 print("PASS" if not bad else f"{bad} FAILED")
 sys.exit(1 if bad else 0)

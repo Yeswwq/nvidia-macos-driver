@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_zink_no_moltenvk.sh <patched mesa tree> <deployment target> <out dir>
 # Proof for patch_zink_no_moltenvk.py: zink configures with NO moltenvk-dir and libzink.a compiles and archives.
 # Needs the same tool path as the Vulkan driver build (meson, ninja, a current bison, mesa_clc) on PATH.

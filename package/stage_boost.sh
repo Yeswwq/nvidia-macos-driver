@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage_boost.sh <pkgroot> <nvmtl-boost binary built by tools/nvmtl-boost/build.sh>: put the opt-in GPU boost daemon into a
 # package tree (boost_daemon.sh writes the LaunchDaemon plist itself). Nothing installs it by default; the user runs
 #   sudo env NULLMOTH_GPU_BOOST=1 ./install.sh

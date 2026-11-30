@@ -1,13 +1,15 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 set -u
 # This script runs as root and calls cp, rm, mv and kmutil by name. Without a
 # fixed PATH those resolve through whatever the caller exported, and kmutil
 # rebuilds the auxiliary kernel collection.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
-# the NVIDIA driver and the audio driver it carries (install.sh puts NMXAudio in on macOS 26). The AMD/Intel GPU and
-# NPU drivers are separate products with their own uninstallers, and removing another product's kext from this one
-# would take out a driver the user still wants.
-KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector NMXAudio NMIntelFB NMGopFB"; EXT=/Library/Extensions; GB=/Library/GPUBundles
+# The NVIDIA driver. The feature branch keeps display audio on AppleHDA/NMHDA,
+# so the live list includes NMHDA. NMXAudio is retained only in the legacy
+# cleanup list below because older installs put it beside this driver.
+KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector NMHDA NMXAudio NMIntelFB NMGopFB"; EXT=/Library/Extensions; GB=/Library/GPUBundles
 KC=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
 K=/System/Library/Kernels/kernel
 KARG=(--allow-missing-kdk); [ -f "$K" ] && KARG+=(--kernel "$K")   # without a matching Kernel Debug Kit, kmutil needs --allow-missing-kdk

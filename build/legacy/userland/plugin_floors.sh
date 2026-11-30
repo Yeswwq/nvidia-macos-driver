@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # floors_metal.sh <source dir name under the audit folder> <tag>: test-build the plugin at every floor. Test builds only.
 # AUDIT = the audit folder, MESA_INC = the Mesa include folder (both from the environment).
 A=${AUDIT:?}; M=${MESA_INC:?}; SRC=$A/$1; TAG=$2; OUT=$A/floors-$TAG

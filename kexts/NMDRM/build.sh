@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build.sh <out dir>  ->  <out>/NMDRM.kext, against the Kernel.framework headers of the active Xcode SDK.
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # kxld_build.sh <kernel source tag>: build the release's kext linker (libkxld) and the kxlink driver as x86_64
 # user programs under $K/bin/<tag>/. Sources come from the published kernel source for that tag.
 K=${K:?work folder}; T=${1:?tag}; S=$K/xnu/$T; O=$K/bin/$T; mkdir -p "$K/dl" "$S" "$O"

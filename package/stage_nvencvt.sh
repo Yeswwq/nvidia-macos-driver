@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # stage_nvencvt.sh <pkgroot> <libnvencvt.dylib>: puts the video codec library beside the plugin in a package tree,
 # signs it ad hoc, and replaces its line in SHA256SUMS. build/build_nvencvt.sh makes the library.
 # Fails if the library is not an x86_64 dylib exporting the entry points the plugin looks up, or if the bundle is missing.

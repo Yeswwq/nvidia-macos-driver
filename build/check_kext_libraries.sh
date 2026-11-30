@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # check_kext_libraries.sh <X.kext>...: a kext that calls into one of Apple's IOKit families must name that family in its
 # Info.plist (OSBundleLibraries). Without the entry the kernel linker leaves the family's symbols unresolved and the kext
 # never loads, on every machine; the build and the link both succeed, so nothing else shows it. The keyboard backlight

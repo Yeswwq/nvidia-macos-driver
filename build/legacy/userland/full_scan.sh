@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # full_scan.sh <release> <InstallAssistant package>: read a full installer without installing it.
 # Unpacks the support image into AUDIT/full-work/<release>, attaches it read-only, lists the installed system from
 # its bill of materials (files.txt), and extracts only the named graphics bundles from the payloads into keep/.

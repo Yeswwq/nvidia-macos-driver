@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # package_kits.sh <version> : one installable archive per older release from the kits assemble_kits.sh gathered.
 #   $B/kit/<release>  ->  $B/pkg/nullmoth-nvidia-legacy-<release>-<version>.tar.gz   (+ $B/pkg/legacy_kits.json for the builder)
 # Each archive holds the kit, the installer (package/legacy), the firmware fetcher, and a Zstandard decoder built for

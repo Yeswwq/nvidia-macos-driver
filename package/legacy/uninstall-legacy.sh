@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # uninstall-legacy.sh: remove what install-legacy.sh placed on an older macOS release (10.7 to 14).
 #     sudo sh uninstall-legacy.sh
 # It also works from Recovery or single-user mode when the desktop does not come up:  sh <path>/uninstall-legacy.sh

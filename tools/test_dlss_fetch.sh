@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Arms for package/dlss_fetch.sh, run unprivileged against local fixtures (file:// URLs, a stub dlss_cache, a fake
 # install root). Nothing is downloaded and nothing outside a temp folder is touched.
 set -u
@@ -16,8 +18,16 @@ t() { if "$@"; then echo 0; else echo 1; fi; }
 
 F=$W/files; mkdir -p "$F" "$W/tools"
 printf 'dlss runtime\n' > "$F/dlss.so"; printf 'dlssd runtime\n' > "$F/dlssd.so"; printf 'dlssg runtime\n' > "$F/dlssg.so"
-# stand-in for NVIDIA's makeself .run: a shell header with skip=N, then a zstd-compressed tar (as the real one is)
-ZSTD=${ZSTD:-$(command -v zstd || echo /opt/homebrew/bin/zstd)}   # only the fixture needs the compressor; the script under test never does
+# stand-in for NVIDIA's makeself .run: a shell header with skip=N, then a zstd-compressed tar (as the real one is).
+# PATH is deliberately system-only above, so look at both package-manager prefixes too: the script under test never
+# needs a zstd command, only this fixture does.
+if [ -z "${ZSTD:-}" ]; then
+  ZSTD=$(command -v zstd || true)
+  for p in /opt/local/bin/zstd /opt/homebrew/bin/zstd /usr/local/bin/zstd; do
+    [ -n "$ZSTD" ] && break
+    [ -x "$p" ] && ZSTD=$p
+  done
+fi
 [ -x "$ZSTD" ] || { echo "test needs a zstd command (set ZSTD=) to build its fixture"; exit 2; }
 mkdir -p "$W/payload" && printf 'ngx core\n' > "$W/payload/libnvidia-ngx.so.620.70.06" && printf 'other\n' > "$W/payload/other.bin"
 { printf '#!/bin/sh\n# makeself stand-in\nCRCsum=0\nskip=6\n'; printf 'exit 1\n'; tar -C "$W/payload" -cf - . | "$ZSTD" -q -c; } > "$F/driver.run"

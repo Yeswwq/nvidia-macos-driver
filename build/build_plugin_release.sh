@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_plugin_release.sh <git-rev> <out-dir>: the release NVMTLDriver from plugin/ at <git-rev>, built on the build Mac
 # (ssh host $NULLMOTH_BUILD_HOST) and copied back to <out-dir>. The package installs one plugin on macOS 15 and 26, so it is built
 # for macOS 15: a plugin built against the 26 SDK without a deployment target carries minos 26.0 and dyld refuses it on

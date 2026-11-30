@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # build_vulkan_loader.sh <out dir>: the Khronos Vulkan loader (libvulkan.1.dylib), x86_64, macOS 15 deployment target, built
 # from source at a pinned release. Apache-2.0 (licenses/Vulkan-Loader-LICENSE.txt); the tag and commit are recorded in NOTICE.
 # The commit is checked after the clone, so a moved tag stops the build instead of changing what ships.

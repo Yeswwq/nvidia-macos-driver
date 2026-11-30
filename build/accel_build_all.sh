@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # accel_build_all.sh <src> <out>: build NVAccel for every macOS the package carries, from one tree, into
 # <out>/<major>/NVAccel.kext -- the Library/NullMoth/kexts/<major> layout install.sh reads. Building them
 # together keeps the macOS 26 accelerator on the same VRAM/flip ABI as NVRMFB; a stale kexts/26 build

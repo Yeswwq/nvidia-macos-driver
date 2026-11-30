@@ -1,4 +1,6 @@
 #!/bin/bash
+# Runs under bash when started from zsh or sh: the body uses bash arrays, local and [[ ]].
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
 # Builds NMSMN, the opt-in SMU mailbox accessor for Ryzen power-limit tools. Usage: build.sh [outdir] [min-macos: 15.0 default, or 26.0]
 set -u
 SRC=$(cd "$(dirname "$0")" && pwd)
