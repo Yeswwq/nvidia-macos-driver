@@ -107,10 +107,10 @@ H=$OUT/host
 if [ ! -x "$H/bin/mesa_clc" ] || [ ! -x "$H/bin/vtn_bindgen2" ]; then
   # The native tools mix Objective-C and LLVM libraries. Pin every host language to Xcode's compiler so each compiler
   # probe gets the Apple SDK search paths; the LLVM 22 tool chosen via NVK_PATH supplies the LLVM library.
-  env CC=/usr/bin/clang CXX=/usr/bin/clang++ OBJC=/usr/bin/clang OBJCXX=/usr/bin/clang++ PKG_CONFIG_PATH="$NVK_PKG_CONFIG_PATH" \
+  env CC=/usr/bin/clang CXX=/usr/bin/clang++ OBJC=/usr/bin/clang OBJCXX=/usr/bin/clang++ \
     meson setup "$OUT/clc-native" "$S" -Dbuildtype=release -Dprefix="$H" -Dllvm=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true \
     -Dvulkan-drivers= -Dgallium-drivers= -Dplatforms= -Degl=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=disabled -Dglx=disabled \
-    -Dopengl=false > "$OUT/clc-native.setup.log" 2>&1
+    -Dopengl=false -Dshader-cache=disabled > "$OUT/clc-native.setup.log" 2>&1
   ninja -C "$OUT/clc-native" -j"$JOBS" src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 > "$OUT/clc-native.log" 2>&1
   mkdir -p "$H/bin"; cp "$OUT/clc-native/src/compiler/clc/mesa_clc" "$OUT/clc-native/src/compiler/spirv/vtn_bindgen2" "$H/bin/"
 fi
@@ -118,7 +118,6 @@ export PATH="$H/bin:$PATH"
 
 SYS=${NVK_SYSROOT:-}
 APP_SDK=${NVK_MACOS_SDK:-$(xcrun --show-sdk-path)}
-NVK_PKG_CONFIG_PATH=/opt/local/libexec/llvm-22/lib/pkgconfig
 X=$OUT/x86_64-nvk.ini
 cat > "$X" <<EOT
 [binaries]
@@ -146,7 +145,8 @@ EOT
 B=$S/build
 meson setup "$B" "$S" --cross-file="$X" -Dbuildtype=release -Db_ndebug=true -Dvulkan-drivers=nouveau -Dgallium-drivers= -Dplatforms=macos \
   -Degl=disabled -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled -Dmesa-clc=system -Dshared-glapi=disabled \
-  -Dvulkan-layers= -Dtools= -Dbuild-tests=false -Dexpat=disabled -Dzlib=disabled -Dzstd=disabled -Dlibunwind=disabled \
+  -Dvulkan-layers= -Dtools= -Dbuild-tests=false -Dexpat=disabled -Dzlib=disabled -Dzstd=disabled \
+  -Dshader-cache=disabled -Dlibunwind=disabled \
   -Dlmsensors=disabled -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dspirv-tools=disabled \
   "-Dc_args=-ffile-prefix-map=$S=/src -ffile-prefix-map=$HOME=/build" "-Dcpp_args=-ffile-prefix-map=$S=/src -ffile-prefix-map=$HOME=/build" \
   "-Drust_args=--remap-path-prefix=$S=/src --remap-path-prefix=$HOME=/build" \

@@ -26,7 +26,7 @@ arm("the target toolchain carries the current macOS SDK explicitly",
     "APP_SDK=${NVK_MACOS_SDK:-$(xcrun --show-sdk-path)}" in source and
     source.count("-isysroot', '$APP_SDK") == 4 and
     "bindgen_clang_arguments" in source)
-arm("optional zlib and zstd stay out of the target dylib", "-Dzlib=disabled" in source and "-Dzstd=disabled" in source)
+arm("optional zstd stays out of the target dylib", "-Dzstd=disabled" in source)
 arm("the native tools are built only once and then supplied through PATH",
     "if [ ! -x \"$H/bin/mesa_clc\" ]" in block and
     "export PATH=\"$H/bin:$PATH\"" in source)

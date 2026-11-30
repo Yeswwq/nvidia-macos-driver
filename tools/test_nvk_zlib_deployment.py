@@ -13,11 +13,12 @@ def arm(name, ok):
     fails += not ok
 
 
-arm("target NVK does not require external zlib", "-Dzlib=disabled" in source)
+arm("target NVK does not link an incompatible external zlib", "-Dzlib=disabled" in source)
 arm("target NVK disables optional zstd", "-Dzstd=disabled" in source)
+arm("target NVK disables the compression-dependent on-disk cache", "-Dshader-cache=disabled" in source)
 arm("the SDK is explicit on every target language and bindgen",
     source.count("-isysroot', '$APP_SDK") == 4)
-arm("the native Mesa toolchain does not inherit unrelated compression fallbacks",
-    'PKG_CONFIG_PATH="$NVK_PKG_CONFIG_PATH"' in source)
+arm("the native Mesa helper does not need an on-disk cache",
+    source.count("-Dshader-cache=disabled") == 2)
 print("PASS" if not fails else f"{fails} FAILED")
 raise SystemExit(1 if fails else 0)
