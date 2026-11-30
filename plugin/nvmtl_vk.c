@@ -3712,16 +3712,64 @@ uint32_t nvmtl_vk_bindless_put_texel(void *bufview, int storage)
 void nvmtl_vk_bindless_drop(uint32_t slot);
 #define NVMTL_BL_CAP (1u << 18)
 static void **g_bl_key; static uint32_t *g_bl_val; static uint32_t g_bl_n; static pthread_mutex_t g_bl_lock = PTHREAD_MUTEX_INITIALIZER;
+enum { NVMTL_BL_TLS = 16 };
+static _Atomic uint64_t g_bl_epoch = 1;
+static _Thread_local uint64_t t_bl_epoch;
+static _Thread_local const void *t_bl_key[NVMTL_BL_TLS];
+static _Thread_local uint32_t t_bl_val[NVMTL_BL_TLS];
+static _Thread_local uint8_t t_bl_used;
+static _Thread_local unsigned t_bl_next;
 static uint32_t nvmtl_bl_hash(const void *p) { uint64_t x = (uint64_t)(uintptr_t)p; x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; return (uint32_t)x & (NVMTL_BL_CAP - 1); }
 static int nvmtl_bl_find_locked(const void *v) { uint32_t h = nvmtl_bl_hash(v); while (g_bl_key[h]) { if (g_bl_key[h] == v) return (int)h; h = (h + 1) & (NVMTL_BL_CAP - 1); } return -1; }
+static int nvmtl_bl_tls_find(const void *view, uint32_t *slot)
+{
+    const uint64_t epoch = atomic_load_explicit(&g_bl_epoch, memory_order_acquire);
+    if (t_bl_epoch != epoch) {
+        memset(t_bl_key, 0, sizeof t_bl_key); memset(t_bl_val, 0, sizeof t_bl_val);
+        t_bl_used = 0; t_bl_next = 0; t_bl_epoch = epoch;
+    }
+    for (unsigned i = 0; i < NVMTL_BL_TLS; i++) {
+        if (!(t_bl_used & (1u << i)) || t_bl_key[i] != view) continue;
+        /* The global map may have dropped and reused the key before this thread saw the epoch. */
+        pthread_mutex_lock(&g_bl_lock);
+        const int present = nvmtl_bl_find_locked(view) >= 0;
+        pthread_mutex_unlock(&g_bl_lock);
+        if (present) {
+            *slot = t_bl_val[i];
+            return 1;
+        }
+        t_bl_used &= (uint8_t)~(1u << i);
+        return 0;
+    }
+    return 0;
+}
+static void nvmtl_bl_tls_put(const void *view, uint32_t slot)
+{
+    const uint64_t epoch = atomic_load_explicit(&g_bl_epoch, memory_order_acquire);
+    if (t_bl_epoch == 0) {
+        memset(t_bl_key, 0, sizeof t_bl_key); memset(t_bl_val, 0, sizeof t_bl_val);
+        t_bl_used = 0; t_bl_next = 0; t_bl_epoch = epoch;
+    } else if (t_bl_epoch != epoch) {
+        return;
+    }
+    const unsigned i = t_bl_next++ & (NVMTL_BL_TLS - 1);
+    t_bl_key[i] = view; t_bl_val[i] = slot; t_bl_used |= (uint8_t)(1u << i);
+}
 uint32_t nvmtl_bl_slot(void *view)
 {
     if (!view || !g_heapSet) return 0;
+    uint32_t cached = 0;
+    if (nvmtl_bl_tls_find(view, &cached)) return cached;
     pthread_mutex_lock(&g_bl_lock);
     if (!g_bl_key) { g_bl_key = (void **)calloc(NVMTL_BL_CAP, sizeof *g_bl_key); g_bl_val = (uint32_t *)calloc(NVMTL_BL_CAP, sizeof *g_bl_val);
         if (!g_bl_key || !g_bl_val) { free(g_bl_key); free(g_bl_val); g_bl_key = NULL; g_bl_val = NULL; pthread_mutex_unlock(&g_bl_lock); return 0; } }
     int at = nvmtl_bl_find_locked(view);
-    if (at >= 0) { uint32_t s = g_bl_val[at]; pthread_mutex_unlock(&g_bl_lock); return s; }
+    if (at >= 0) {
+        uint32_t s = g_bl_val[at];
+        pthread_mutex_unlock(&g_bl_lock);
+        nvmtl_bl_tls_put(view, s);
+        return s;
+    }
     const int full = g_bl_n >= NVMTL_BL_CAP / 2;
     pthread_mutex_unlock(&g_bl_lock);
     if (full) { static int said; if (!said++) nvlog("vk: bindless-all map FULL - this texture reads the dummy"); return 0; }
@@ -3733,12 +3781,14 @@ uint32_t nvmtl_bl_slot(void *view)
     uint32_t h = nvmtl_bl_hash(view); while (g_bl_key[h]) h = (h + 1) & (NVMTL_BL_CAP - 1);
     g_bl_key[h] = view; g_bl_val[h] = s; g_bl_n++;
     pthread_mutex_unlock(&g_bl_lock);
+    nvmtl_bl_tls_put(view, s);
     { static unsigned said; if (said++ < 2) nvlog("vk: bindless-all - textures reach shaders as heap slots in the per-draw table (first slot %u)", s); }
     return s;
 }
 static void nvmtl_bl_forget(const void *view)
 {
     if (!view) return;
+    atomic_fetch_add_explicit(&g_bl_epoch, 1, memory_order_release);
     pthread_mutex_lock(&g_bl_lock);
     int at = g_bl_key ? nvmtl_bl_find_locked(view) : -1;
     if (at < 0) { pthread_mutex_unlock(&g_bl_lock); return; }
@@ -8425,6 +8475,44 @@ static void nvmtl_subwho_note(const char *who, uint64_t ns)
         nvlog("vk: submit census over %llu submissions - %s", (unsigned long long)total, line);
     }
 }
+#define NVMTL_SUBMIT_FENCE_POOL 64
+static pthread_mutex_t g_submit_fence_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static VkFence g_submit_fence_pool[NVMTL_SUBMIT_FENCE_POOL];
+static unsigned g_submit_fence_pool_n;
+static VkResult nvmtl_submit_fence_get(VkFence *out)
+{
+    VkFence fence = VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_submit_fence_pool_lock);
+    if (g_submit_fence_pool_n)
+        fence = g_submit_fence_pool[--g_submit_fence_pool_n];
+    pthread_mutex_unlock(&g_submit_fence_pool_lock);
+    if (fence) {
+        VkResult rc = pvkResetFences(g_dev, 1, &fence);
+        if (rc == VK_SUCCESS) {
+            *out = fence;
+            return VK_SUCCESS;
+        }
+        pvkDestroyFence(g_dev, fence, NULL);
+    }
+    const VkFenceCreateInfo info = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0 };
+    return pvkCreateFence(g_dev, &info, NULL, out);
+}
+static void nvmtl_submit_fence_put(VkFence fence)
+{
+    if (!fence) return;
+    if (g_state != 1) {
+        pvkDestroyFence(g_dev, fence, NULL);
+        return;
+    }
+    pthread_mutex_lock(&g_submit_fence_pool_lock);
+    if (g_submit_fence_pool_n < NVMTL_SUBMIT_FENCE_POOL) {
+        g_submit_fence_pool[g_submit_fence_pool_n++] = fence;
+        fence = VK_NULL_HANDLE;
+    }
+    pthread_mutex_unlock(&g_submit_fence_pool_lock);
+    if (fence)
+        pvkDestroyFence(g_dev, fence, NULL);
+}
 int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
 {
     nvmtl_inflight f;
@@ -8455,8 +8543,8 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     VkResult result = pvkEndCommandBuffer(c->cb);
     const uint64_t sB = nvmtl_perf_now();
     if (result != VK_SUCCESS) { nvmtl_cmd_retire(c); return -1; }
-    VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VkFence fence;
-    result = pvkCreateFence(g_dev, &fci, NULL, &fence);
+    VkFence fence = VK_NULL_HANDLE;
+    result = nvmtl_submit_fence_get(&fence);
     const uint64_t sC = nvmtl_perf_now();
     if (result != VK_SUCCESS) { nvmtl_cmd_retire(c); return -1; }
     nvmtl_prologue *const pre = &f->pre;
@@ -8499,6 +8587,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     pthread_mutex_lock(&g_fx_lock); nvmtl_fx_submit(&g_fx, c->fx_seq, c->cb, &c->fx); pthread_mutex_unlock(&g_fx_lock);
     if (result != VK_SUCCESS) {
         g_state = -1;
+        pvkDestroyFence(g_dev, fence, NULL);
         nvlog("vk: queue submit -> %d; disabling backend and retaining uncertain in-flight resources", result);
         nvmtl_vk_note_loss("submit", (int)result, 0);
         nvmtl_fx_dump("queue submit failed");
@@ -8617,7 +8706,7 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
         }
         pvkDestroyQueryPool(g_dev, (VkQueryPool)c->pt_pool, NULL); c->pt_pool = NULL; c->pt_n = 0;
     }
-    pvkDestroyFence(g_dev, fence, NULL);
+    nvmtl_submit_fence_put(fence);
     if (c->nsets > g_peak_sets) { g_peak_sets = c->nsets; nvlog("vk: commit high-water: %u descriptor sets = %u draws in one command buffer (%u pools open)", c->nsets, c->nsets / 2, g_ndescPools); }
     if (c->nfb > g_peak_fbs) g_peak_fbs = c->nfb;
     if (c->skipped) nvlog("vk: commit with %u draws/dispatches SKIPPED (no descriptor set could be allocated)", c->skipped);
