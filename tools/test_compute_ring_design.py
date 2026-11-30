@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 policy = (ROOT / "docs/PERFORMANCE-BRANCH.md").read_text()
-review = (ROOT / ".codex/skills/nullmoth-perf-troubleshooting/references/perfpack-review.md").read_text()
+review = (ROOT / "docs/nullmoth-perf-troubleshooting/references/perfpack-review.md").read_text()
 nvk = (ROOT / "nvk/nvk-macos.patch").read_text()
 fails = 0
 

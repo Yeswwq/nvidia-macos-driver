@@ -3,7 +3,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / ".codex/skills/nullmoth-perf-troubleshooting"
+SKILL = ROOT / "docs/nullmoth-perf-troubleshooting"
 text = (SKILL / "SKILL.md").read_text()
 review = (SKILL / "references/perfpack-review.md").read_text()
 notebook = (SKILL / "references/error-notebook.md").read_text()

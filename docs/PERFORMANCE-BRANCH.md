@@ -141,7 +141,7 @@ result (E3/E4) and remaining risk:
 - A single-card or single-application optimization presented as a general fix.
 
 The reusable failure notebook lives in
-`.codex/skills/nullmoth-perf-troubleshooting/references/error-notebook.md`.
+`docs/nullmoth-perf-troubleshooting/references/error-notebook.md`.
 
 ## Rollback
 
