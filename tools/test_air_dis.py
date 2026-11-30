@@ -36,6 +36,15 @@ class PluginSource(unittest.TestCase):
         self.assertIn("posix_spawn(&child, tool, &actions, NULL, argv, noenv)", body)
         self.assertNotIn("environ)", body)
 
+    def test_the_decoder_is_awaited_through_kqueue_with_a_bounded_timeout(self):
+        i = LOAD.index("static BOOL nvmtl_run_air_opt")
+        body = LOAD[i:LOAD.index("\n}\n", i)]
+        self.assertIn("EVFILT_PROC", body)
+        self.assertIn("NOTE_EXIT", body)
+        self.assertNotIn("usleep(10000)", body)
+        self.assertIn('"library: nvmtl-air-dis exceeded 20-second limit"', body)
+        self.assertLess(body.index("uint64_t now = clock_gettime_nsec_np"), body.index("kevent(kq, NULL, 0, &done, 1, &wait)"))
+
 
 @unittest.skipUnless(MAC, "needs a Mac with clang")
 class Tool(unittest.TestCase):

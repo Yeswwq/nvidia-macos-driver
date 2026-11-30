@@ -7,6 +7,7 @@
 #include <xlocale.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/event.h>
 #include <dirent.h>
 #import "NVMTLObjects.h"
 #include <dlfcn.h>
@@ -660,23 +661,54 @@ static BOOL nvmtl_run_air_opt(const char *input, const char *output) {
     if (!rc) rc = posix_spawn(&child, tool, &actions, NULL, argv, noenv);
     posix_spawn_file_actions_destroy(&actions);
     if (rc) { nvlog("library: nvmtl-air-dis spawn failed: %s", strerror(rc)); return NO; }
+    int kq = kqueue();
+    struct kevent event;
+    EV_SET(&event, (uintptr_t)child, EVFILT_PROC, EV_ADD | EV_ENABLE | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kq < 0 || kevent(kq, &event, 1, NULL, 0, NULL) < 0) {
+        int error = errno;
+        if (kq >= 0) close(kq);
+        kill(child, SIGKILL);
+        while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+        nvlog("library: nvmtl-air-dis exit watch failed: %s", strerror(error));
+        return NO;
+    }
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 20ull * 1000000000ull;
     int status = 0;
     for (;;) {
-        pid_t result = waitpid(child, &status, WNOHANG);
-        if (result == child) {
-            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return YES;
-            nvlog("library: nvmtl-air-dis failed (wait status %d)", status); return NO;
-        }
-        if (result < 0 && errno != EINTR) {
-            nvlog("library: nvmtl-air-dis wait failed: %s", strerror(errno)); return NO;
-        }
-        if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= deadline) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        if (now >= deadline) {
+            close(kq);
             kill(child, SIGKILL);
             while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
             nvlog("library: nvmtl-air-dis exceeded 20-second limit"); return NO;
         }
-        usleep(10000);
+        struct timespec wait = { (time_t)((deadline - now) / 1000000000ull),
+                                 (long)((deadline - now) % 1000000000ull) };
+        struct kevent done;
+        int n = kevent(kq, NULL, 0, &done, 1, &wait);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            int error = errno;
+            close(kq);
+            kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+            nvlog("library: nvmtl-air-dis wait failed: %s", strerror(error));
+            return NO;
+        }
+        if (n == 0) continue;
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child) {
+            close(kq);
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return YES;
+            nvlog("library: nvmtl-air-dis failed (wait status %d)", status); return NO;
+        }
+        if (result < 0 && errno != EINTR) {
+            int error = errno;
+            close(kq);
+            kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+            nvlog("library: nvmtl-air-dis wait failed: %s", strerror(error)); return NO;
+        }
     }
 }
 
