@@ -1,0 +1,51 @@
+/*
+ * Adapted from NullMoth-PerfPack, MIT License.
+ * Source: https://github.com/Xelon233/NullMoth-PerfPack
+ * Revision: c3f28b8ef1f92f1d7e4ffca1fb318682af6446cd
+ * Opt-in: NVRM_TSG_WS_PRIO=0 restores the existing scheduler policy.
+ * Not applied by default; requires multi-app fairness and mixed-refresh evidence.
+ */
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c	2026-11-26 23:06:11
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c	2026-11-26 22:19:58
+@@ -737,20 +737,34 @@
+          NV_STATUS cs = nvRmApiAlloc(&rm, ctx->hTsg, &ctx->hCtxShare, FERMI_CONTEXT_SHARE_A, &cp);
+          if (cs == NV_OK) {
+             chanParent = ctx->hTsg;
+-            /* nvk-tsgsched (patch_nvk_tsgsched.py): timeslice / interleave knobs, unset = RM's defaults */
++            /* nvk-tsgsched (patch_nvk_tsgsched.py): timeslice / interleave knobs, plus automatic WindowServer priority */
+             {
+                static int tsgsched_gfx_n;
+                const int qidx = (engines & NVKMD_ENGINE_3D) ? tsgsched_gfx_n++ : -1;
+                const char *tse = getenv("NVRM_TSG_TIMESLICE_US"), *hie = getenv("NVRM_TSG_Q0_HIGH");
+-               if (tse && atoi(tse) > 0) {
+-                  struct { NvU64 timesliceUs; } __attribute__((aligned(8))) tsp = { (NvU64)atoi(tse) };
++               const char *wsp = getenv("NVRM_TSG_WS_PRIO");
++               const bool auto_ws_prio = !(wsp && wsp[0] == '0');
++               const char *me = getprogname();
++               const bool is_ws = me && !strcmp(me, "WindowServer");
++               NvU64 ts_us = (tse && atoi(tse) > 0) ? (NvU64)atoi(tse) : 0;
++               if (!ts_us && auto_ws_prio && qidx >= 0)
++                  ts_us = is_ws ? 4000 : 1000;
++               if (ts_us > 0) {
++                  struct { NvU64 timesliceUs; } __attribute__((aligned(8))) tsp = { ts_us };
+                   NV_STATUS r = nvRmApiControl(&rm, ctx->hTsg, 0xa06c0103 /* NVA06C_CTRL_CMD_SET_TIMESLICE */, &tsp, sizeof tsp);
+-                  fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue %d) timeslice %llu us -> 0x%x\n", (unsigned)ctx->hTsg, qidx, (unsigned long long)tsp.timesliceUs, (unsigned)r);
++                  if (tse)
++                     fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue %d) timeslice %llu us -> 0x%x\n", (unsigned)ctx->hTsg, qidx, (unsigned long long)tsp.timesliceUs, (unsigned)r);
+                }
+-               if (qidx == 0 && hie && (hie[0] == '1' || hie[0] == '0')) {
+-                  NvU32 lv = hie[0] == '1' ? 2 : 0; /* NVA06C_CTRL_INTERLEAVE_LEVEL_HIGH, or _LOW for 0 */
++               int want_lv = -1;
++               if (qidx == 0 && hie && (hie[0] == '1' || hie[0] == '0'))
++                  want_lv = hie[0] == '1' ? 2 : 0;
++               else if (auto_ws_prio && qidx >= 0)
++                  want_lv = is_ws ? 2 : 0; /* HIGH for WindowServer compositor, LOW for background/app queues */
++               if (want_lv >= 0) {
++                  NvU32 lv = (NvU32)want_lv; /* NVA06C_CTRL_INTERLEAVE_LEVEL_HIGH (2) or _LOW (0) */
+                   NV_STATUS r = nvRmApiControl(&rm, ctx->hTsg, 0xa06c0107 /* NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL */, &lv, sizeof lv);
+-                  fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue 0) interleave %s -> 0x%x\n", (unsigned)ctx->hTsg, lv == 2 ? "HIGH" : "LOW", (unsigned)r);
++                  if (hie)
++                     fprintf(stderr, "nvrm: tsgsched TSG 0x%x (gfx queue %d) interleave %s -> 0x%x\n", (unsigned)ctx->hTsg, qidx, lv == 2 ? "HIGH" : "LOW", (unsigned)r);
+                }
+             }
+          } else {

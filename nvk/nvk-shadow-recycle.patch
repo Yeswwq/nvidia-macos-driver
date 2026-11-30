@@ -1,0 +1,424 @@
+/*
+ * Adapted from NullMoth-PerfPack, MIT License.
+ * Source: https://github.com/Xelon233/NullMoth-PerfPack
+ * Revision: c3f28b8ef1f92f1d7e4ffca1fb318682af6446cd
+ * Opt-in: NVK_SHADOW_RECYCLE_MB=0 disables the pool.
+ * Experimental: requires live GPU fence, VRAM peak, resize and teardown evidence.
+ */
+--- /dev/null	2026-11-27 00:11:04
++++ b/src/nouveau/vulkan/nvk_shadow_recycle.h	2026-11-27 00:03:57
+@@ -0,0 +1,242 @@
++/*
++ * Copyright 2026 NullMoth Systems
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef NVK_SHADOW_RECYCLE_H
++#define NVK_SHADOW_RECYCLE_H
++
++/* Device-wide recycler for linear_tiled_shadow_mem allocations created by nvk_CmdBeginRendering.
++ *
++ * When Metal/Electron/WindowServer wraps an IOSurface each frame as a fresh linear VkImage and
++ * renders into it with depth/stencil or non-128B row stride, NVK allocates a full-size tiled
++ * shadow buffer in VRAM on CmdBeginRendering and frees it on vkDestroyImage. On macOS each alloc
++ * and free crosses NVRM.kext's global RM lock. Keeping recently freed shadow buffers behind a
++ * GPU fence snapshot, bounded by total bytes and idle age, turns per-frame kernel ioctls into
++ * lock-free-of-kernel user-space reuse without inflating VRAM on 6 GB cards. */
++
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++
++#ifndef NVK_SHADOW_FENCE
++#error "define NVK_SHADOW_FENCE to the fence snapshot type before including nvk_shadow_recycle.h"
++#endif
++
++struct nvk_sr_entry {
++   struct nvk_sr_entry *next;
++   void *mem;
++   const void *dev;
++   uint64_t size_B;
++   uint64_t align_B;
++   uint8_t pte_kind;
++   uint16_t tile_mode;
++   uint64_t idle_since_ms;
++   NVK_SHADOW_FENCE fence;
++};
++
++struct nvk_sr_stats {
++   uint64_t takes, hits, misses, not_ready, kept, evicted_cap, expired_idle, refused_size, drained;
++};
++
++struct nvk_sr {
++   pthread_mutex_t lock;
++   struct nvk_sr_entry *head, *tail; /* FIFO: oldest at head */
++   unsigned n;
++   unsigned max_slots;
++   uint64_t bytes;
++   uint64_t max_bytes;               /* 0 = off */
++   uint64_t idle_ms;                 /* 0 = never expire by age */
++   struct nvk_sr_stats st;
++};
++
++#define NVK_SR_INIT { PTHREAD_MUTEX_INITIALIZER, NULL, NULL, 0, 0, 0, 0, 0, { 0 } }
++
++/* Bucket >= 1 MB window shadow buffers to 4 MB steps so dragging a window edge reuses
++ * the same tiled VRAM allocation instead of hitting the kernel on every pixel step. */
++static inline uint64_t
++nvk_sr_bucket_size(uint64_t size_B, uint64_t align_B)
++{
++   uint64_t b = size_B;
++   if (b >= (1ull << 20)) {
++      const uint64_t step = 4ull << 20;
++      b = (b + step - 1) & ~(step - 1);
++   }
++   if (align_B > 1 && (b & (align_B - 1)) != 0)
++      b = (b + align_B - 1) & ~(align_B - 1);
++   return b;
++}
++
++static inline void
++nvk_sr_destroy_list(struct nvk_sr_entry *list, void (*destroy)(void *mem))
++{
++   while (list) {
++      struct nvk_sr_entry *e = list;
++      list = e->next;
++      destroy(e->mem);
++      free(e);
++   }
++}
++
++/* Unlink all entries older than idle_ms onto *out. Caller holds r->lock. */
++static inline void
++nvk_sr_expire_locked(struct nvk_sr *r, uint64_t now_ms, struct nvk_sr_entry **out)
++{
++   if (r->idle_ms == 0)
++      return;
++   for (struct nvk_sr_entry **pp = &r->head, *prev = NULL; *pp != NULL;) {
++      struct nvk_sr_entry *e = *pp;
++      if (now_ms >= e->idle_since_ms && now_ms - e->idle_since_ms >= r->idle_ms) {
++         *pp = e->next;
++         if (r->tail == e)
++            r->tail = prev;
++         r->n--;
++         r->bytes -= e->size_B;
++         r->st.expired_idle++;
++         e->next = *out;
++         *out = e;
++      } else {
++         prev = e;
++         pp = &e->next;
++      }
++   }
++}
++
++static inline void *
++nvk_sr_take(struct nvk_sr *r, const void *dev,
++            uint64_t size_B, uint64_t align_B, uint8_t pte_kind, uint16_t tile_mode,
++            uint64_t now_ms,
++            bool (*passed)(const NVK_SHADOW_FENCE *f),
++            void (*destroy)(void *mem))
++{
++   if (r->max_bytes == 0 || r->max_slots == 0)
++      return NULL;
++
++   void *mem = NULL;
++   struct nvk_sr_entry *hit = NULL;
++   struct nvk_sr_entry *expired = NULL;
++
++   pthread_mutex_lock(&r->lock);
++   r->st.takes++;
++   bool any_match = false;
++   for (struct nvk_sr_entry **pp = &r->head, *prev = NULL; *pp != NULL;) {
++      struct nvk_sr_entry *e = *pp;
++      if (e->dev == dev && e->size_B == size_B && e->align_B == align_B &&
++          e->pte_kind == pte_kind && e->tile_mode == tile_mode) {
++         any_match = true;
++         if (passed(&e->fence)) {
++            *pp = e->next;
++            if (r->tail == e)
++               r->tail = prev;
++            r->n--;
++            r->bytes -= e->size_B;
++            hit = e;
++            break;
++         }
++      }
++      prev = e;
++      pp = &e->next;
++   }
++   if (hit) {
++      r->st.hits++;
++      mem = hit->mem;
++   } else if (any_match) {
++      r->st.not_ready++;
++   } else {
++      r->st.misses++;
++   }
++   nvk_sr_expire_locked(r, now_ms, &expired);
++   pthread_mutex_unlock(&r->lock);
++
++   free(hit);
++   nvk_sr_destroy_list(expired, destroy);
++   return mem;
++}
++
++/* Offer a freed shadow buffer. true = kept (caller drops ownership); false = caller destroys it. */
++static inline bool
++nvk_sr_put(struct nvk_sr *r, void *mem, const void *dev,
++           uint64_t size_B, uint64_t align_B, uint8_t pte_kind, uint16_t tile_mode,
++           uint64_t now_ms,
++           void (*fence_now)(const void *dev, NVK_SHADOW_FENCE *out),
++           void (*destroy)(void *mem))
++{
++   if (r->max_bytes == 0 || r->max_slots == 0 || size_B == 0 || size_B > r->max_bytes / 2) {
++      if (r->max_bytes > 0) {
++         pthread_mutex_lock(&r->lock);
++         r->st.refused_size++;
++         pthread_mutex_unlock(&r->lock);
++      }
++      return false;
++   }
++
++   struct nvk_sr_entry *e = (struct nvk_sr_entry *)calloc(1, sizeof(*e));
++   if (e == NULL)
++      return false;
++   e->mem = mem;
++   e->dev = dev;
++   e->size_B = size_B;
++   e->align_B = align_B;
++   e->pte_kind = pte_kind;
++   e->tile_mode = tile_mode;
++   e->idle_since_ms = now_ms;
++   fence_now(dev, &e->fence);
++
++   struct nvk_sr_entry *evicted = NULL;
++   pthread_mutex_lock(&r->lock);
++   nvk_sr_expire_locked(r, now_ms, &evicted);
++   while (r->head != NULL && (r->n >= r->max_slots || r->bytes + size_B > r->max_bytes)) {
++      struct nvk_sr_entry *old = r->head;
++      r->head = old->next;
++      if (r->tail == old)
++         r->tail = NULL;
++      r->n--;
++      r->bytes -= old->size_B;
++      r->st.evicted_cap++;
++      old->next = evicted;
++      evicted = old;
++   }
++   if (r->tail)
++      r->tail->next = e;
++   else
++      r->head = e;
++   r->tail = e;
++   r->n++;
++   r->bytes += size_B;
++   r->st.kept++;
++   pthread_mutex_unlock(&r->lock);
++
++   nvk_sr_destroy_list(evicted, destroy);
++   return true;
++}
++
++static inline unsigned
++nvk_sr_drain(struct nvk_sr *r, const void *dev, void (*destroy)(void *mem))
++{
++   struct nvk_sr_entry *mine = NULL;
++   unsigned k = 0;
++   pthread_mutex_lock(&r->lock);
++   for (struct nvk_sr_entry **pp = &r->head, *prev = NULL; *pp != NULL;) {
++      struct nvk_sr_entry *e = *pp;
++      if (e->dev == dev) {
++         *pp = e->next;
++         if (r->tail == e)
++            r->tail = prev;
++         r->n--;
++         r->bytes -= e->size_B;
++         e->next = mine;
++         mine = e;
++         k++;
++      } else {
++         prev = e;
++         pp = &e->next;
++      }
++   }
++   r->st.drained += k;
++   pthread_mutex_unlock(&r->lock);
++
++   nvk_sr_destroy_list(mine, destroy);
++   return k;
++}
++
++#endif /* NVK_SHADOW_RECYCLE_H */
+--- a/src/nouveau/vulkan/nvk_cmd_draw.c	2026-11-27 00:11:04
++++ b/src/nouveau/vulkan/nvk_cmd_draw.c	2026-11-27 00:04:03
+@@ -5,6 +5,7 @@
+ #include "nvk_buffer.h"
+ #include "nvk_entrypoints.h"
+ #include "nvk_cmd_buffer.h"
++#include "nvk_cmd_pool.h"
+ #include "nvk_device.h"
+ #include "nvk_format.h"
+ #include "nvk_image.h"
+@@ -1082,14 +1083,22 @@
+ 
+    struct nvk_image_plane *plane = &image->linear_tiled_shadows[plane_idx];
+    assert(plane->nil.size_B > 0);
+-   VkResult result =
+-      nvkmd_dev_alloc_tiled_mem(dev->nvkmd, &dev->vk.base,
+-                                plane->nil.size_B, plane->nil.align_B,
+-                                plane->nil.pte_kind, plane->nil.tile_mode,
+-                                NVKMD_MEM_LOCAL,
+-                                &image->linear_tiled_shadow_mem[plane_idx]);
+-   if (result != VK_SUCCESS)
+-      return result;
++   const uint64_t alloc_B = nvk_shadow_bucket_size(plane->nil.size_B, plane->nil.align_B);
++   struct nvkmd_mem *recycled =
++      nvk_shadow_mem_take(dev, alloc_B, plane->nil.align_B,
++                          plane->nil.pte_kind, plane->nil.tile_mode);
++   if (recycled != NULL) {
++      image->linear_tiled_shadow_mem[plane_idx] = recycled;
++   } else {
++      VkResult result =
++         nvkmd_dev_alloc_tiled_mem(dev->nvkmd, &dev->vk.base,
++                                   alloc_B, plane->nil.align_B,
++                                   plane->nil.pte_kind, plane->nil.tile_mode,
++                                   NVKMD_MEM_LOCAL,
++                                   &image->linear_tiled_shadow_mem[plane_idx]);
++      if (result != VK_SUCCESS)
++         return result;
++   }
+ 
+    plane->addr = image->linear_tiled_shadow_mem[plane_idx]->va->addr;
+ 
+--- a/src/nouveau/vulkan/nvk_image.c	2026-11-27 00:11:04
++++ b/src/nouveau/vulkan/nvk_image.c	2026-11-27 00:04:05
+@@ -5,6 +5,7 @@
+ #include "nvk_image.h"
+ 
+ #include "nvk_device.h"
++#include "nvk_cmd_pool.h"
+ #include "nvk_instance.h"
+ #include "nvk_device_memory.h"
+ #include "nvk_entrypoints.h"
+@@ -1413,8 +1414,13 @@
+ 
+    for (uint8_t plane = 0; plane < image->plane_count; plane++) {
+       assert(image->linear_tiled_shadows[plane].va == NULL);
+-      if (image->linear_tiled_shadow_mem[plane] != NULL)
+-         nvkmd_mem_unref(image->linear_tiled_shadow_mem[plane]);
++      if (image->linear_tiled_shadow_mem[plane] != NULL) {
++         const struct nil_image *snil = &image->linear_tiled_shadows[plane].nil;
++         const uint64_t alloc_B = nvk_shadow_bucket_size(snil->size_B, snil->align_B);
++         nvk_shadow_mem_put(dev, image->linear_tiled_shadow_mem[plane],
++                            alloc_B, snil->align_B,
++                            snil->pte_kind, snil->tile_mode);
++      }
+    }
+ 
+    simple_mtx_destroy(&image->tiled_shadow_mutex);
+--- a/src/nouveau/vulkan/nvk_cmd_pool.c	2026-11-27 00:11:04
++++ b/src/nouveau/vulkan/nvk_cmd_pool.c	2026-11-27 00:04:01
+@@ -15,6 +15,8 @@
+ #define NVK_CMR_FENCE struct nvkmd_nvrm_fence
+ #include "nvk_cmd_mem_recycle.h"
+ #include "nvk_cmd_slab.h"
++#define NVK_SHADOW_FENCE struct nvkmd_nvrm_fence
++#include "nvk_shadow_recycle.h"
+ #include "util/os_time.h"
+ #include "nvkmd/nvrm/nvrm_xnu.h"
+ 
+@@ -162,13 +164,75 @@
+            (unsigned long long)s.slabs_created, (unsigned long long)s.slabs_released, (unsigned long long)s.released_idle,
+            (unsigned long long)s.create_failed, (long long)conns, (long long)maps,
+            hubs, (unsigned long long)hub_maps, (unsigned long long)hub_fallbacks);
++}
++
++/* Recycler for linear_tiled_shadow_mem (nvk_shadow_recycle.h).
++ * NVK_SHADOW_RECYCLE_MB=<mb>        total VRAM cap per process (default 64, 0 = off, max 256).
++ * NVK_SHADOW_RECYCLE_MAX_SLOTS=<n>  max idle shadow buffers kept (default 16, max 64).
++ * NVK_SHADOW_RECYCLE_IDLE_MS=<ms>   release idle shadow buffers older than this (default 5000). */
++static struct nvk_sr nvk_sr = NVK_SR_INIT;
++static pthread_once_t nvk_sr_once = PTHREAD_ONCE_INIT;
++static void
++nvk_sr_load(void)
++{
++   unsigned mb = nvk_cmr_knob("NVK_SHADOW_RECYCLE_MB", 96, 256);
++   nvk_sr.max_bytes = (uint64_t)mb << 20;
++   nvk_sr.max_slots = nvk_cmr_knob("NVK_SHADOW_RECYCLE_MAX_SLOTS", 16, 64);
++   nvk_sr.idle_ms = nvk_cmr_knob("NVK_SHADOW_RECYCLE_IDLE_MS", 5000, 3600000);
++}
++static void
++nvk_sr_fence_now(const void *dev, struct nvkmd_nvrm_fence *out)
++{
++   nvkmd_nvrm_fence_snapshot((struct nvkmd_dev *)dev, out);
++}
++
++uint64_t
++nvk_shadow_bucket_size(uint64_t size_B, uint64_t align_B)
++{
++   return nvk_sr_bucket_size(size_B, align_B);
++}
++
++struct nvkmd_mem *
++nvk_shadow_mem_take(struct nvk_device *dev,
++                    uint64_t size_B, uint64_t align_B,
++                    uint8_t pte_kind, uint16_t tile_mode)
++{
++   pthread_once(&nvk_sr_once, nvk_sr_load);
++   return (struct nvkmd_mem *)nvk_sr_take(&nvk_sr, dev->nvkmd,
++                                          size_B, align_B, pte_kind, tile_mode,
++                                          nvk_slab_be_now_ms(),
++                                          nvkmd_nvrm_fence_passed,
++                                          nvk_cmr_destroy_mem);
+ }
+ 
+ void
++nvk_shadow_mem_put(struct nvk_device *dev, struct nvkmd_mem *mem,
++                   uint64_t size_B, uint64_t align_B,
++                   uint8_t pte_kind, uint16_t tile_mode)
++{
++   pthread_once(&nvk_sr_once, nvk_sr_load);
++   if (!nvk_sr_put(&nvk_sr, mem, dev->nvkmd,
++                   size_B, align_B, pte_kind, tile_mode,
++                   nvk_slab_be_now_ms(),
++                   nvk_sr_fence_now,
++                   nvk_cmr_destroy_mem)) {
++      nvkmd_mem_unref(mem);
++   }
++}
++
++void
++nvk_shadow_recycler_drain(struct nvk_device *dev)
++{
++   pthread_once(&nvk_sr_once, nvk_sr_load);
++   nvk_sr_drain(&nvk_sr, dev->nvkmd, nvk_cmr_destroy_mem);
++}
++
++void
+ nvk_cmd_mem_recycler_drain(struct nvk_device *dev)
+ {
+    pthread_once(&nvk_cmr_once, nvk_cmr_load);
+    nvk_cmr_drain(&nvk_cmr, dev->nvkmd, nvk_cmr_destroy_mem);
++   nvk_shadow_recycler_drain(dev);
+    unsigned busy = nvk_slab_drain(&nvk_slabs, &nvk_slab_be, dev);
+    if (busy)
+       fprintf(stderr, "nvk: device teardown: %u command-pool slab(s) still have chunks in use - left allocated\n", busy);
+--- a/src/nouveau/vulkan/nvk_cmd_pool.h	2026-11-27 00:11:04
++++ b/src/nouveau/vulkan/nvk_cmd_pool.h	2026-11-27 00:03:59
+@@ -76,6 +76,15 @@
+ /* Frees every recycled command-pool chunk of this device; call before its nvkmd device goes. */
+ void nvk_cmd_mem_recycler_drain(struct nvk_device *dev);
+ 
++uint64_t nvk_shadow_bucket_size(uint64_t size_B, uint64_t align_B);
++struct nvkmd_mem *nvk_shadow_mem_take(struct nvk_device *dev,
++                                      uint64_t size_B, uint64_t align_B,
++                                      uint8_t pte_kind, uint16_t tile_mode);
++void nvk_shadow_mem_put(struct nvk_device *dev, struct nvkmd_mem *mem,
++                        uint64_t size_B, uint64_t align_B,
++                        uint8_t pte_kind, uint16_t tile_mode);
++void nvk_shadow_recycler_drain(struct nvk_device *dev);
++
+ void nvk_cmd_pool_free_qmd_list(struct nvk_cmd_pool *pool,
+                                 struct list_head *mem_list);
+ #endif /* NVK_CMD_POOL_H */

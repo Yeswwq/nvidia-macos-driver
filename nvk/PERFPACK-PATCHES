@@ -1,0 +1,3 @@
+nvk-shadow-recycle.patch nvk-shadow-recycle.patch
+nvk-power-sparse-submit.patch nvk-idle-power.patch
+nvk-ws-tsg-priority.patch nvk-tsg-ws-prio.patch

@@ -1,0 +1,67 @@
+/*
+ * Adapted from NullMoth-PerfPack, MIT License.
+ * Source: https://github.com/Xelon233/NullMoth-PerfPack
+ * Revision: c3f28b8ef1f92f1d7e4ffca1fb318682af6446cd
+ * Opt-in: NVRM_610_BOOST_WS=1 restores WindowServer burst boost.
+ * Not applied by default; requires real-hardware idle and present-latency evidence.
+ */
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm.h	2026-11-26 23:14:39
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm.h	2026-11-26 23:13:59
+@@ -48,6 +48,7 @@
+     * boostRenewNs is the monotonic time before which a submit does not ask again. */
+    int boostMode;
+    uint64_t boostRenewNs;
++   uint32_t boostSubmits;
+ 
+    uint32_t numClasses;
+    uint32_t *classList;
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_pdev.c	2026-11-26 23:14:39
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_pdev.c	2026-11-26 23:14:10
+@@ -657,6 +657,15 @@
+    {
+       int bv = nvrm610_value("BOOST");
+       pdev->boostMode = bv == '0' ? NVKMD_NVRM_BOOST_OFF : (bv == 'h' || bv == 'H') ? NVKMD_NVRM_BOOST_HOLD : NVKMD_NVRM_BOOST_BURST;
++      /* Idle power: WindowServer 2D desktop compositing does not need P0 max memory clocks;
++       * keeping BOOST_TO_MAX off for WindowServer lets the GPU drop to low power while idle.
++       * Set NVRM_610_BOOST_WS=1 to restore WindowServer boost. */
++      if (pdev->boostMode == NVKMD_NVRM_BOOST_BURST) {
++         const char *me = getprogname();
++         const char *wsb = getenv("NVRM_610_BOOST_WS");
++         if (me && !strcmp(me, "WindowServer") && !(wsb && wsb[0] == '1'))
++            pdev->boostMode = NVKMD_NVRM_BOOST_OFF;
++      }
+    }
+    if (pdev->boostMode == NVKMD_NVRM_BOOST_HOLD) {
+       NV2080_CTRL_PERF_BOOST_PARAMS bp = {
+@@ -806,8 +815,9 @@
+ /* How long one lease lasts, and how often a busy process renews it. The lease outlives the renewal interval, so
+  * it never lapses while submissions keep coming; a process that stops submitting falls out of boost within
+  * NVKMD_NVRM_BOOST_LEASE_S seconds and the GPU can drop to its idle state. */
+-#define NVKMD_NVRM_BOOST_LEASE_S   3
++#define NVKMD_NVRM_BOOST_LEASE_S   2
+ #define NVKMD_NVRM_BOOST_RENEW_NS  1000000000ull
++#define NVKMD_NVRM_BOOST_MIN_SUBMITS 12u
+ 
+ void
+ nvkmd_nvrm_boost_burst(struct nvkmd_nvrm_pdev *pdev)
+@@ -815,6 +825,8 @@
+    if (pdev->boostMode != NVKMD_NVRM_BOOST_BURST)
+       return;
+ 
++   __atomic_add_fetch(&pdev->boostSubmits, 1u, __ATOMIC_RELAXED);
++
+    const uint64_t now = os_time_get_nano();
+    uint64_t due = __atomic_load_n(&pdev->boostRenewNs, __ATOMIC_RELAXED);
+    if (now < due)
+@@ -824,6 +836,11 @@
+                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+       return;
+ 
++   /* Only boost to max clocks when the process is actively submitting work, not on a single idle cursor blink. */
++   uint32_t submits = __atomic_exchange_n(&pdev->boostSubmits, 0u, __ATOMIC_RELAXED);
++   if (due != 0 && submits < NVKMD_NVRM_BOOST_MIN_SUBMITS)
++      return;
++
+    struct NvRmApi rm;
+    nvkmd_nvrm_dev_api_ctl(pdev, &rm);
+    NV2080_CTRL_PERF_BOOST_PARAMS bp = {
